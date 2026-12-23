@@ -4,14 +4,12 @@
 use super::bytes::cat;
 use super::names::has_wildcards;
 use crate::engine::files::{path, path_bytes};
-use crate::perl::PStr;
+use crate::value::Str;
 
 /// Names of the files that match a pattern with "*" and "?" in the last part of the path, without
 /// regard to case. This is used on Windows, where the shell doesn't replace wildcards. `None` if
 /// there are wildcards in the directory.
-///
-/// @perl main::FindFileWindows
-pub fn find_file_windows(pattern: &[u8]) -> Option<Vec<PStr>> {
+pub fn find_file_windows(pattern: &[u8]) -> Option<Vec<Str>> {
     let end = pattern.iter().rposition(|b| b":/".contains(b)).map_or(0, |i| i + 1);
     let (dir, name) = pattern.split_at(end);
     if has_wildcards(dir) {

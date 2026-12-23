@@ -10,14 +10,13 @@ use super::output::is_true;
 use super::read::error_info;
 use super::signals::{self, set_temporary, temporary, Temp};
 use super::state::{Abort, Command, Dynamic, NewValue, Overwrite, PreserveTime, Step};
+use crate::engine::ExifTool;
 use crate::engine::files::Mode;
 use crate::engine::filetype::{can_create, get_file_type};
 use crate::engine::info::Info;
 use crate::engine::lookup::is_writable;
 use crate::engine::out::OutFile;
-use crate::engine::ExifTool;
-use crate::perl::eval::OuterMatch;
-use crate::perl::{PStr, Sv};
+use crate::value::{Str, Value};
 use crate::write::files::get_new_file_name;
 use crate::write::writer::{Dest, SetArg, SetOpts};
 use std::collections::HashMap;
@@ -30,15 +29,15 @@ struct Done(bool);
 #[derive(Default)]
 struct Job {
     /// `$infile`: name of the file for messages.
-    infile: PStr,
+    infile: Str,
     /// `$file`: name of the file. This is empty if the output file is created from nothing.
-    file: PStr,
+    file: Str,
     /// `$orig`: name on the command line.
-    orig: PStr,
+    orig: Str,
     /// `$outfile`: name of the output file, or `None` to replace the original.
-    out: Option<PStr>,
+    out: Option<Str>,
     /// `$outType`: type of the output file, if it isn't clear from its name.
-    out_type: Option<PStr>,
+    out_type: Option<Str>,
     /// `$isStdout`: write to the standard output.
     is_stdout: bool,
     /// `$restored`: the new values for the previous file have been removed.
@@ -46,7 +45,7 @@ struct Job {
     /// `$tagsFromSrc`: tags to copy from this file, instead of those of "-tagsFromFile @".
     tags_from_src: Option<Vec<SetArg>>,
     /// `$sameFile`: new name of the file if only the case is different.
-    same_file: Option<PStr>,
+    same_file: Option<Str>,
     /// `$isTemporary`: the output file replaces the original when it is complete.
     is_temporary: bool,
     links: Links,
@@ -56,10 +55,10 @@ struct Job {
 #[derive(Default)]
 struct Links {
     /// `$hardLink`, `$symLink`: links to create.
-    hard: Option<PStr>,
-    symbolic: Option<PStr>,
+    hard: Option<Str>,
+    symbolic: Option<Str>,
     /// `$testName`: new name to print without changing it.
-    test: Option<PStr>,
+    test: Option<Str>,
 }
 
 impl Links {
@@ -71,9 +70,7 @@ impl Links {
 /// Setting new values before any files are processed.
 impl Command {
     /// Add a list for tags to be copied from a file (or a name format).
-    ///
-    /// @perl main::AddSetTagsFile
-    pub fn add_set_tags_file(&mut self, file: &PStr, mut opts: SetOpts) {
+    pub fn add_set_tags_file(&mut self, file: &Str, mut opts: SetOpts) {
         let w = &mut self.w;
         w.save_count += 1;
         // add option to protect the tags which are assigned after this
@@ -103,12 +100,10 @@ impl Command {
                     self.say(cat!["Using default \"-", arg, "\"\n"]);
                 }
             }
-            let result = self.assign_values(et);
-            et.outer_match = OuterMatch::default();
-            need_save = result?;
+            need_save = self.assign_values(et)?;
             // exclude specified tags
             for tag in &self.exclude {
-                et.set_new_value_or_warn(tag, Sv::Undef, &SetOpts { replace: Some(2), ..SetOpts::default() });
+                et.set_new_value_or_warn(tag, Value::Undef, &SetOpts { replace: Some(2), ..SetOpts::default() });
                 need_save = true;
             }
             if !self.is_writing() && !self.w.has_output() && self.tags.is_empty() {
@@ -145,7 +140,7 @@ impl Command {
     fn assign_values(&mut self, et: &mut ExifTool) -> Step<bool> {
         let mut need_save = true;
         // number of lists used for each file
-        let mut used: HashMap<PStr, usize> = HashMap::new();
+        let mut used: HashMap<Str, usize> = HashMap::new();
         self.w.save_count = 0;
         for value in self.w.new_values.clone() {
             let arg = match value {
@@ -164,15 +159,9 @@ impl Command {
             let Some(i) = arg.iter().position(|&b| b == b'=') else { continue };
             let mut tag = all_to_star(&arg.slice(..i));
             let mut val = Some(arg.slice(i + 1..));
-            // (the last match with groups, unless the name was changed by a match without groups)
-            et.outer_match = OuterMatch::new(&[&arg[..i], &arg[i + 1..]]);
-            if *tag != arg[..i] {
-                et.outer_match = OuterMatch::new(&[]);
-            }
             // an empty value deletes the tag, except with "^="
             let signs = tag.iter().rposition(|b| !b"-+".contains(b)).map_or(0, |i| i + 1);
             if signs > 0 && tag[signs - 1] == b'^' {
-                et.outer_match = OuterMatch::new(&[&tag[signs..]]);
                 tag = cat![&tag[..signs - 1], &tag[signs..]].into();
             } else {
                 val.take_if(|v| v.is_empty());
@@ -187,7 +176,7 @@ impl Command {
     }
 
     /// `-tagsFromFile FILE`. Returns true if values were set.
-    fn copy_from_file(&mut self, et: &mut ExifTool, file: Option<PStr>, used: &mut HashMap<PStr, usize>) -> Step<bool> {
+    fn copy_from_file(&mut self, et: &mut ExifTool, file: Option<Str>, used: &mut HashMap<Str, usize>) -> Step<bool> {
         let Some(file) = file else {
             return self.stop("Need file name for -tagsFromFile\n").map(|()| false);
         };
@@ -215,8 +204,8 @@ impl Command {
     /// file, these are the tags of the next one.
     fn tags_to_copy(
         &self,
-        file: &PStr,
-        used: &mut HashMap<PStr, usize>,
+        file: &Str,
+        used: &mut HashMap<Str, usize>,
         default: Option<&Vec<SetArg>>,
     ) -> Vec<SetArg> {
         let mut tags = default.or_else(|| self.w.set_tags.get(file));
@@ -229,19 +218,14 @@ impl Command {
     }
 
     /// `-TAG=VALUE` or `-TAG<=FILE`. Returns true if a value was set.
-    fn assign_value(&mut self, et: &mut ExifTool, mut tag: PStr, mut val: Option<PStr>) -> bool {
+    fn assign_value(&mut self, et: &mut ExifTool, mut tag: Str, mut val: Option<Str>) -> bool {
         // shift values if possible instead of adding/deleting
         let mut opts = SetOpts { shift: Some(0), ..SetOpts::default() };
         // allow writing of 'Unsafe' tags unless specified by wildcard
         let has_wildcard = tag.iter().any(|b| b"?*".contains(b));
         opts.protected = i64::from(!has_wildcard);
-        if has_wildcard {
-            et.outer_match = OuterMatch::new(&[]); // (from the test for wildcards)
-        }
-
         if let Some(i) = tag.iter().position(|&b| b == b'<') {
             tag = cat![&tag[..i], &tag[i + 1..]].into();
-            et.outer_match = OuterMatch::new(&[]);
             if let Some(file) = &val {
                 if has_name_codes(file) {
                     self.add_dynamic_value(tag, file.clone(), opts);
@@ -253,11 +237,7 @@ impl Command {
                 }
             }
         }
-        let with_sign = tag.clone();
         let del = take_sign(&mut tag, &mut opts);
-        if del.is_some() {
-            et.outer_match = OuterMatch::new(&[&with_sign[tag.len()..]]);
-        }
         if del == Some(b'-') {
             val.get_or_insert_default(); // deleting nothing
         }
@@ -275,7 +255,7 @@ impl Command {
     }
 
     /// Remember a tag with a value from a file whose name depends on the file being written.
-    fn add_dynamic_value(&mut self, mut tag: PStr, format: PStr, mut opts: SetOpts) {
+    fn add_dynamic_value(&mut self, mut tag: Str, format: Str, mut opts: SetOpts) {
         take_sign(&mut tag, &mut opts);
         // verify that this tag can be written
         match is_writable(&tag) {
@@ -290,9 +270,7 @@ impl Command {
     }
 
     /// Set new values from the tags of a file. Returns false if there was an error.
-    ///
-    /// @perl main::DoSetFromFile
-    fn set_from_file(&mut self, et: &mut ExifTool, file: &PStr, tags: &[SetArg]) -> bool {
+    fn set_from_file(&mut self, et: &mut ExifTool, file: &Str, tags: &[SetArg]) -> bool {
         if self.verbose() != 0 {
             self.say(cat!["Setting new values from ", file, "\n"]);
         }
@@ -302,14 +280,14 @@ impl Command {
         let value = |info: &Info, key: &str| info.get(key.as_bytes()).filter(|v| v.truthy()).cloned();
         if let Some(err) = value(&info, "Error") {
             // delete all error and warning tags
-            let is_message = |k: &PStr| {
+            let is_message = |k: &Str| {
                 let rest = k.strip_prefix(b"Error").or(k.strip_prefix(b"Warning"));
                 rest.is_some_and(|r| r.first().is_none_or(|&b| !is_word(b)))
             };
             info.retain(|k, _| !is_message(k));
             count = info.len();
             // issue a warning only for the main error
-            if !is_suppressed(et, &err.to_pstr()) {
+            if !is_suppressed(et, &err.to_str()) {
                 info.insert("Warning".into(), err);
             }
         } else if value(&info, "Warning").is_some() {
@@ -330,7 +308,7 @@ impl Command {
 /// Writing one file.
 impl Command {
     /// Write a file, and print the warnings.
-    pub fn write_file(&mut self, et: &mut ExifTool, file: &PStr, orig: &PStr, text: Option<TextFile>) {
+    pub fn write_file(&mut self, et: &mut ExifTool, file: &Str, orig: &Str, text: Option<TextFile>) {
         if self.verbose.is_some() {
             self.progress(&self.vout.clone(), cat!["======== ", file]);
         }
@@ -340,7 +318,7 @@ impl Command {
         // close output text file if necessary
         if let Some(text) = text.filter(|t| t.name.is_some()) {
             et.options.text_out = self.vout.clone();
-            if info.get(&b"Error"[..]).is_some_and(Sv::truthy) {
+            if info.get(&b"Error"[..]).is_some_and(Value::truthy) {
                 self.discard_text(et, &text); // erase bad file
             } else {
                 text.out.flush();
@@ -351,22 +329,20 @@ impl Command {
     }
 
     /// Count a file that couldn't be written.
-    fn fail_write(&mut self, et: &mut ExifTool, file: &PStr) {
+    fn fail_write(&mut self, et: &mut ExifTool, file: &Str) {
         self.efile(et, file, Outcome::Error);
         self.count.bad_written += 1;
     }
 
     /// Print an error about a file that can't be written.
-    fn reject(&mut self, et: &mut ExifTool, msg: impl AsRef<[u8]>, infile: &PStr) -> Done {
+    fn reject(&mut self, et: &mut ExifTool, msg: impl AsRef<[u8]>, infile: &Str) -> Done {
         self.warn(msg.as_ref());
         self.fail_write(et, infile);
         Done(false)
     }
 
     /// Write the new values to a file. Returns true if there was no error.
-    ///
-    /// @perl main::SetImageInfo
-    fn set_image_info(&mut self, et: &mut ExifTool, file: &PStr, orig: &PStr) -> bool {
+    fn set_image_info(&mut self, et: &mut ExifTool, file: &Str, orig: &Str) -> bool {
         // clean up old temporary file if necessary
         if let Some(name) = temporary(Temp::Image) {
             et.unlink(&[name]);
@@ -391,7 +367,7 @@ impl Command {
             Some(name) => Dest::Path(name.clone()),
             None => Dest::Overwrite,
         };
-        let out_type = job.out_type.as_ref().map(PStr::to_text);
+        let out_type = job.out_type.as_ref().map(Str::to_text);
         let result = et.write_info(src, dest, out_type.as_deref());
         // create hard link if specified
         if result != 0 && job.links.any() {
@@ -412,7 +388,7 @@ impl Command {
             job.is_stdout = job.file == "-";
             return Ok(());
         };
-        let mut out: PStr;
+        let mut out: Str;
         if format == "-" || format.strip_prefix(b"-.").is_some_and(|e| !e.is_empty() && e.iter().all(|&b| is_word(b))) {
             // allow output file type to be specified with "-o -.EXT"
             if format != "-" {
@@ -444,14 +420,14 @@ impl Command {
         Ok(())
     }
 
-    fn fail_create(&mut self, et: &mut ExifTool, file: &PStr) -> Done {
+    fn fail_create(&mut self, et: &mut ExifTool, file: &Str) -> Done {
         self.efile(et, file, Outcome::Error);
         self.count.bad_created += 1;
         Done(false)
     }
 
     /// If the output file has another type than the source, create it only from the metadata.
-    fn choose_type(&mut self, et: &mut ExifTool, job: &mut Job, out: &PStr) -> Result<(), Done> {
+    fn choose_type(&mut self, et: &mut ExifTool, job: &mut Job, out: &Str) -> Result<(), Done> {
         let src_type = get_file_type(&job.file);
         if job.out_type.is_none() {
             job.out_type = get_file_type(out);
@@ -495,7 +471,7 @@ impl Command {
             job.tags_from_src = Some(tags);
         }
         // all done with source file -- create from meta information alone
-        job.file = PStr::EMPTY;
+        job.file = Str::EMPTY;
         Ok(())
     }
 
@@ -547,7 +523,7 @@ impl Command {
                         // remove this tag if we couldn't set it properly
                         let opts =
                             SetOpts { replace: Some(2), protect_saved: opts.protect_saved, ..SetOpts::default() };
-                        et.set_new_value_or_warn(&tag, Sv::Undef, &opts);
+                        et.set_new_value_or_warn(&tag, Value::Undef, &opts);
                     }
                 }
                 Dynamic::Database => {
@@ -567,9 +543,9 @@ impl Command {
             self.set_binary_stdout();
             return Ok(());
         }
-        let mut new = |tag: &str| et.get_new_values(tag).first().map(Sv::to_pstr);
+        let mut new = |tag: &str| et.get_new_values(tag).first().map(Value::to_str);
         // get names of links if we are creating any
-        let name = |fmt: Option<PStr>| fmt.and_then(|f| self.format_name(&f, &job.orig, &TagParts::default()));
+        let name = |fmt: Option<Str>| fmt.and_then(|f| self.format_name(&f, &job.orig, &TagParts::default()));
         job.links = Links { hard: name(new("HardLink")), symbolic: name(new("SymLink")), test: new("TestName") };
         // determine what our output file name should be
         let mut new_name = new("FileName");
@@ -612,7 +588,7 @@ impl Command {
             self.write_pseudo_tags(et, job)?;
             if job.out.is_none() || job.same_file.is_some() {
                 // write to a truly temporary file
-                let out: PStr = cat![job.file, "_exiftool_tmp"].into();
+                let out: Str = cat![job.file, "_exiftool_tmp"].into();
                 if et.exists(&out, false) {
                     let msg = cat!["Error: Temporary file already exists: ", out, "\n"];
                     return Err(self.reject(et, msg, &job.infile));
@@ -631,8 +607,8 @@ impl Command {
         &mut self,
         et: &mut ExifTool,
         job: &mut Job,
-        new_name: Option<PStr>,
-        new_dir: Option<PStr>,
+        new_name: Option<Str>,
+        new_dir: Option<Str>,
     ) -> Result<(), Done> {
         if let Some(name) = new_name.filter(|n| is_true(n)) {
             let name = self.name_for(&name, &job.orig);
@@ -734,7 +710,7 @@ impl Command {
     }
 
     /// Count a file that was updated.
-    fn count_written(&mut self, et: &mut ExifTool, infile: &PStr) {
+    fn count_written(&mut self, et: &mut ExifTool, infile: &Str) {
         self.efile(et, infile, Outcome::Updated);
         self.count.written += 1;
     }
@@ -794,7 +770,7 @@ impl Command {
         &mut self,
         et: &mut ExifTool,
         job: &Job,
-        temp: Option<PStr>,
+        temp: Option<Str>,
         times: Option<[Option<f64>; 3]>,
     ) -> bool {
         let Some(temp) = temp else {
@@ -833,14 +809,14 @@ impl Command {
         &mut self,
         et: &mut ExifTool,
         job: &Job,
-        temp: &PStr,
+        temp: &Str,
         times: Option<[Option<f64>; 3]>,
     ) -> bool {
         let file = &job.file;
         // preserve original file attributes if possible
         et.copy_file_attrs(file, temp);
         // move original out of the way
-        let original: PStr = cat![file, "_original"].into();
+        let original: Str = cat![file, "_original"].into();
         if self.w.overwrite == Overwrite::No && !et.exists(&original, false) {
             // rename the file and check again to be sure the file doesn't exist
             // (in case, say, the filesystem truncated the file extension)
@@ -881,7 +857,7 @@ impl Command {
         &mut self,
         et: &mut ExifTool,
         job: &Job,
-        temp: &PStr,
+        temp: &Str,
         times: Option<[Option<f64>; 3]>,
     ) -> bool {
         let file = &job.file;
@@ -908,8 +884,8 @@ impl Command {
             }
         } else {
             let [a, m, c] = times.unwrap_or_default();
-            et.set_file_modify_date(file, c.map(Sv::from), Some("FileCreateDate"), true);
-            et.set_file_modify_date(file, m.map(Sv::from), Some("FileModifyDate"), true);
+            et.set_file_modify_date(file, c.map(Value::from), Some("FileCreateDate"), true);
+            et.set_file_modify_date(file, m.map(Value::from), Some("FileModifyDate"), true);
             et.unlink(std::slice::from_ref(temp));
             if times.is_some() {
                 et.set_file_time(file, a, m, c, false);
@@ -922,9 +898,7 @@ impl Command {
     }
 
     /// Create links, and print the name that the file would get with TestName.
-    ///
-    /// @perl main::DoHardLink
-    fn make_links(&mut self, et: &mut ExifTool, src: &PStr, links: &Links) {
+    fn make_links(&mut self, et: &mut ExifTool, src: &Str, links: &Links) {
         if let Some(name) = &links.hard {
             let name = self.next_unused_filename(name.clone(), None);
             if et.set_file_name(src, Some(&name), Some("Link"), None) > 0 {
@@ -969,7 +943,7 @@ fn copy_over(mut new: std::fs::File, mut orig: std::fs::File) -> std::io::Result
 }
 
 /// Remove "+" or "-" at the end of a tag name, and set the option for it. Returns the sign.
-fn take_sign(tag: &mut PStr, opts: &mut SetOpts) -> Option<u8> {
+fn take_sign(tag: &mut Str, opts: &mut SetOpts) -> Option<u8> {
     // (the last one is a dash as it is found in text copied from the documentation)
     for (sign, len) in [("+", 1), ("-", 1), ("\u{2212}", 3)] {
         if tag.ends_with(sign.as_bytes()) {
@@ -986,7 +960,7 @@ fn take_sign(tag: &mut PStr, opts: &mut SetOpts) -> Option<u8> {
 }
 
 /// Replace C-style escape sequences: "\xHH", "\n", "\t"...
-fn unescape_c(val: &[u8]) -> PStr {
+fn unescape_c(val: &[u8]) -> Str {
     let mut out: Vec<u8> = Vec::with_capacity(val.len());
     let mut rest = val;
     while let Some(i) = rest.iter().position(|&b| b == b'\\') {
@@ -1040,7 +1014,7 @@ mod tests {
     #[test]
     fn tag_signs() {
         let sign = |tag: &str| {
-            let mut tag = PStr::from(tag);
+            let mut tag = Str::from(tag);
             let mut opts = SetOpts::default();
             let sign = take_sign(&mut tag, &mut opts);
             (tag.to_text().into_owned(), sign, opts.add_value, opts.del_value)

@@ -6,17 +6,17 @@ use super::files::TextFile;
 use super::output::{is_equal, is_true};
 use super::read::image_info;
 use super::state::Command;
+use crate::strcat;
+use crate::engine::ExifTool;
 use crate::engine::extract::Source;
 use crate::engine::info::get_tag_name;
-use crate::engine::ExifTool;
-use crate::pcat;
-use crate::perl::{PStr, Sv};
+use crate::value::{Str, Value};
 use std::collections::{HashSet, VecDeque};
 
 /// The other file, and its tags which haven't been compared yet.
 pub struct OtherFile {
     et: ExifTool,
-    tags: Vec<PStr>,
+    tags: Vec<Str>,
 }
 
 /// State while comparing two files.
@@ -26,27 +26,27 @@ struct Diff<'a> {
     et2: &'a mut ExifTool,
     families: String,
     /// `$g2`: current group, or `None` before the first one.
-    group: Option<PStr>,
+    group: Option<Str>,
     /// `$same`: number of tags with equal values in this group.
     same: i64,
     /// `@diffs`: lines for the differences in this group.
-    lines: Vec<PStr>,
+    lines: Vec<Str>,
     /// `@groupTags2`: tags of the other file in this group.
-    group_tags: Vec<PStr>,
+    group_tags: Vec<Str>,
     /// `%done`, `%done2`: tags of both files that were compared.
-    done: HashSet<PStr>,
-    done2: HashSet<PStr>,
+    done: HashSet<Str>,
+    done2: HashSet<Str>,
 }
 
 impl Command {
     /// Read the file to compare with. Returns false after an error message if this failed.
-    pub fn read_other_file(&mut self, et: &mut ExifTool, file: &PStr, file2: &PStr) -> bool {
+    pub fn read_other_file(&mut self, et: &mut ExifTool, file: &Str, file2: &Str) -> bool {
         if file == file2 {
             self.warn(cat!["Error: Diffing file with itself - ", file2, "\n"]);
             self.fail_file(et, file);
             return false;
         }
-        let mut error = Sv::from("Diff file not found");
+        let mut error = Value::from("Diff file not found");
         if et.exists(file2, false) {
             let families = self.show_group.get_or_insert_with(|| "1".into()).clone();
             self.all_group.get_or_insert(true);
@@ -62,7 +62,7 @@ impl Command {
             self.other_file = Some(Box::new(OtherFile { et: et2, tags }));
         }
         if error.truthy() {
-            self.warn(cat!["Error: ", error.to_pstr(), " - ", file2, "\n"]);
+            self.warn(cat!["Error: ", error.to_str(), " - ", file2, "\n"]);
             self.fail_file(et, file);
             return false;
         }
@@ -70,7 +70,7 @@ impl Command {
     }
 
     /// Print the differences between the tags of two files.
-    pub fn print_differences(&mut self, et: &mut ExifTool, text: &TextFile, file: &PStr, file2: &PStr, tags: &[PStr]) {
+    pub fn print_differences(&mut self, et: &mut ExifTool, text: &TextFile, file: &Str, file2: &Str, tags: &[Str]) {
         let Some(mut other) = self.other_file.take() else { return };
         text.out.write(cat!["======== diff < ", file, " > ", file2, "\n"]);
         let mut diff = Diff {
@@ -100,12 +100,12 @@ impl Command {
 
 impl Diff<'_> {
     /// Compare all tags. Returns true if there are any differences.
-    fn compare(&mut self, text: &TextFile, tags: &[PStr], mut tags2: VecDeque<PStr>) -> bool {
+    fn compare(&mut self, text: &TextFile, tags: &[Str], mut tags2: VecDeque<Str>) -> bool {
         let mut found = false;
         let mut tags = tags.iter();
         loop {
             let tag = tags.next();
-            let mut group = PStr::EMPTY;
+            let mut group = Str::EMPTY;
             if let Some(tag) = tag {
                 self.done.insert(tag.clone());
                 group = self.et.get_group_spec(tag, &self.families);
@@ -113,7 +113,7 @@ impl Diff<'_> {
             // (the group could be empty for a tag that doesn't exist, and this will sort last)
             let mut tag2 = None;
             if !is_true(&group) {
-                group = PStr::EMPTY;
+                group = Str::EMPTY;
                 while let Some(t) = tags2.pop_front() {
                     if !self.done2.contains(&t) {
                         group = self.et2.get_group_spec(&t, &self.families);
@@ -186,7 +186,7 @@ impl Diff<'_> {
     }
 
     /// The names at the start of a line: "[Group]        Description         ".
-    fn names(&self, desc: &PStr) -> PStr {
+    fn names(&self, desc: &Str) -> Str {
         let align = self.cmd.format < 2;
         let mut names = Vec::new();
         if self.cmd.group_for_all() {
@@ -197,17 +197,17 @@ impl Diff<'_> {
             names.push(b' ');
         }
         let width = if align { 32_usize.saturating_sub(self.cmd.text_width(desc)) } else { 0 };
-        pcat![names, desc, " ".repeat(width)]
+        strcat![names, desc, " ".repeat(width)]
     }
 
     /// Add a line for a tag of the first ("<") or second (">") file.
-    fn add_line(&mut self, file: &str, names: &[u8], val: &Sv) {
+    fn add_line(&mut self, file: &str, names: &[u8], val: &Value) {
         let val = self.cmd.printable(self.et, val);
-        self.lines.push(pcat![file, " ", names, ": ", val, "\n"]);
+        self.lines.push(strcat![file, " ", names, ": ", val, "\n"]);
     }
 
     /// Compare a tag with the tag of the same name and group in the other file.
-    fn compare_tag(&mut self, tag: &PStr) {
+    fn compare_tag(&mut self, tag: &Str) {
         let val = self.et.get_value(tag, None);
         if val.is_undef() {
             return; // (just in case)
@@ -221,7 +221,7 @@ impl Diff<'_> {
                 return;
             }
             Match::Different(tag2, val2) => (Some(tag2), val2),
-            Match::None(tag2) => (tag2, Sv::Undef),
+            Match::None(tag2) => (tag2, Value::Undef),
         };
         let mut names = self.names(&desc);
         self.add_line("<", &names, &val);
@@ -236,11 +236,11 @@ impl Diff<'_> {
     }
 
     /// Find the tag to compare with in the current group of the other file.
-    fn find_match(&mut self, name: &PStr, val: &Sv) -> Match {
-        let is_named = |t: &&PStr| t.strip_prefix(&name[..]).is_some_and(|r| r.is_empty() || r[0] == b' ');
-        let candidates: Vec<PStr> = self.group_tags.iter().filter(is_named).cloned().collect();
-        let mut duplicates: Option<Vec<PStr>> = None;
-        let mut used: HashSet<PStr> = HashSet::new();
+    fn find_match(&mut self, name: &Str, val: &Value) -> Match {
+        let is_named = |t: &&Str| t.strip_prefix(&name[..]).is_some_and(|r| r.is_empty() || r[0] == b' ');
+        let candidates: Vec<Str> = self.group_tags.iter().filter(is_named).cloned().collect();
+        let mut duplicates: Option<Vec<Str>> = None;
+        let mut used: HashSet<Str> = HashSet::new();
         let mut last = None;
         for tag2 in candidates {
             if self.done2.contains(&tag2) {
@@ -277,16 +277,16 @@ impl Diff<'_> {
     }
 
     /// Duplicates of a tag in the current group that will be compared later.
-    fn upcoming(&self, name: &PStr) -> Vec<PStr> {
+    fn upcoming(&self, name: &Str) -> Vec<Str> {
         let count = self.et.dupl_tag.get(name).copied().unwrap_or(0);
         if count == 0 {
             return Vec::new();
         }
         let keys = (0..=count).map(|i| if i == 0 { name.clone() } else { format!("{name} ({i})").into() });
-        let mut keys: Vec<PStr> = keys
+        let mut keys: Vec<Str> = keys
             .filter(|k| !self.done.contains(k) && Some(self.et.get_group_spec(k, &self.families)) == self.group)
             .collect();
-        let order = |k: &PStr| self.et.file_order.get(k).copied().unwrap_or(0.0);
+        let order = |k: &Str| self.et.file_order.get(k).copied().unwrap_or(0.0);
         keys.sort_by(|a, b| order(a).total_cmp(&order(b)));
         keys
     }
@@ -294,8 +294,8 @@ impl Diff<'_> {
 
 /// Result of looking for a tag in the other file.
 enum Match {
-    Same(PStr),
-    Different(PStr, Sv),
+    Same(Str),
+    Different(Str, Value),
     /// There is none, or only one without a value.
-    None(Option<PStr>),
+    None(Option<Str>),
 }

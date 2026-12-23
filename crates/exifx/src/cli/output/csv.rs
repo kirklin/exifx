@@ -7,7 +7,8 @@ use crate::cli::state::{Command, Html};
 use crate::engine::charset::is_utf8;
 use crate::engine::out::OutFile;
 use crate::formats::xmp::encode_base64;
-use crate::perl::{wide, PStr, Sv};
+use crate::unicode::wide;
+use crate::value::{Str, Value};
 use std::collections::hash_map::Entry;
 
 impl Printer<'_> {
@@ -16,15 +17,15 @@ impl Printer<'_> {
         let suffix = if tag.key.contains(&b'#') { "#" } else { "" }; // add ValueConv suffix if used
         let name = cat![tag.name, suffix];
         let group = tag.group.as_ref().filter(|g| is_true(g));
-        let full: PStr = match group {
+        let full: Str = match group {
             Some(g) => cat![g, ":", name].into(),
             None => name.clone().into(),
         };
         // (tag-name case may be different if some tags don't exist
         // in a file, so all logic must use lower-case tag names)
-        let lc: PStr = full.to_ascii_lowercase().into();
-        let val = tag.val.clone().defined().map(|v| v.to_pstr());
-        let is_found = self.info.get(tag.key).is_some_and(Sv::is_defined);
+        let lc: Str = full.to_ascii_lowercase().into();
+        let val = tag.val.clone().defined().map(|v| v.to_str());
+        let is_found = self.info.get(tag.key).is_some_and(Value::is_defined);
         // override existing entry only if top priority
         if self.csv.get(&lc).is_some_and(Option::is_some) && tag.key.contains(&b'(') {
             return;
@@ -50,14 +51,14 @@ impl Printer<'_> {
                 if old[..start] == *b"unknown" {
                     // replace unknown entry in CSV tag lookup and list
                     csv.tags.remove(&old);
-                    csv.tags.insert(lc.clone(), if val.is_some() { full } else { PStr::EMPTY });
+                    csv.tags.insert(lc.clone(), if val.is_some() { full } else { Str::EMPTY });
                     csv.order[tag.index] = lc;
                     return;
                 }
             }
         }
         // (don't save unextracted tag name unless -f was used)
-        csv.tags.insert(lc.clone(), if val.is_some() { full } else { PStr::EMPTY });
+        csv.tags.insert(lc.clone(), if val.is_some() { full } else { Str::EMPTY });
         // (there are no files in the list if another format is chosen, too)
         let is_other = self.cmd.html != Html::No || self.cmd.xml || self.cmd.json.is_some();
         if csv.files.is_empty() && !is_other {
@@ -77,9 +78,7 @@ impl Printer<'_> {
 
 impl Command {
     /// Format a value for a CSV file.
-    ///
-    /// @perl main::FormatCSV
-    fn format_csv(&self, text: &PStr) -> PStr {
+    fn format_csv(&self, text: &Str) -> Str {
         let mut val = text.to_vec();
         let mut outer_space = text.is_utf8() && wide::has_outer_space(text);
         // check for valid encoding if the Charset option was used
@@ -107,8 +106,6 @@ impl Command {
     }
 
     /// Print the information of all files.
-    ///
-    /// @perl main::PrintCSV
     pub fn print_csv(&mut self, out: &OutFile) {
         let csv = &self.csv_out;
         let mut order = csv.order.clone();
@@ -119,8 +116,8 @@ impl Command {
         // make a list of tags actually found
         order.retain(|t| csv.tags.get(t).is_some_and(|name| is_true(name)));
         let names = order.iter().map(|t| self.format_csv(&csv.tags[t]));
-        let row: Vec<PStr> = std::iter::once("SourceFile".into()).chain(names).collect();
-        let print = |row: &[PStr]| {
+        let row: Vec<Str> = std::iter::once("SourceFile".into()).chain(names).collect();
+        let print = |row: &[Str]| {
             out.write(wide::concat(&[wide::join(&csv.delim, row), "\n".into()]));
         };
         print(&row);

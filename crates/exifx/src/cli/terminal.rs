@@ -2,21 +2,21 @@
 //! Waiting for a key at the end of the program (`-k`).
 
 use super::messages::print_stderr;
-use crate::perl::stream::{self, LineEnd};
-use crate::perl::symtab::is_windows;
+use crate::engine::stdio::{read_line, Input};
+use crate::sys::system::is_windows;
+use std::io::Read;
 
 /// Print a message, and wait until a key is pressed.
 pub fn wait_for_key() {
-    let stdin = stream::standard(0);
     if is_windows() {
         // (its package doesn't have the module that waits for any key)
         print_stderr("-- press ENTER --\n");
-        stdin.read_line(&LineEnd::Text("\n".into()));
+        read_line();
     } else {
         print_stderr("-- press any key --");
         {
             let _mode = mode::SingleKeys::begin();
-            stdin.read(1);
+            let _ = Input.read(&mut [0]); // (or until there is nothing to read)
         }
         print_stderr("\u{8} \u{8}".repeat(20)); // remove the message
     }
@@ -57,7 +57,7 @@ mod mode {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 mod mode {
     pub struct SingleKeys;
 

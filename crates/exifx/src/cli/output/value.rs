@@ -2,14 +2,15 @@
 //! Converting values for printing, and comparing them.
 
 use super::width::columns;
-use crate::cli::args::load_module;
 use crate::cli::bytes::{cat, trim_end};
 use crate::cli::state::{Binary, Command, Html};
-use crate::engine::charset::is_utf8;
 use crate::engine::ExifTool;
+use crate::engine::charset::is_utf8;
+use crate::engine::modules::require;
 use crate::formats::xmp::encode_base64;
-use crate::perl::num::warn_undef;
-use crate::perl::{self, wide, Hv, PStr, Sv};
+use crate::unicode::wide;
+use crate::value::{Hv, Str, Value};
+use crate::value::num::warn_undef;
 
 /// Is this string true in Perl?
 pub fn is_true(s: &[u8]) -> bool {
@@ -18,25 +19,22 @@ pub fn is_true(s: &[u8]) -> bool {
 
 /// Convert binary data for printing, also in lists and structures. `None` if binary data isn't
 /// wanted.
-///
-/// @perl main::ConvertBinary
-pub fn convert_binary(cmd: &Command, val: &Sv) -> Option<Sv> {
-    let _call = perl::enter("main::ConvertBinary");
+pub fn convert_binary(cmd: &Command, val: &Value) -> Option<Value> {
     Some(match val {
-        Sv::Hash(h) => {
+        Value::Hash(h) => {
             let mut out = Hv::new();
             for (k, v) in h.borrow().iter() {
                 let v = if v.is_ref() { convert_binary(cmd, v)? } else { v.clone() };
                 out.insert(k.clone(), v);
             }
-            Sv::hash(out)
+            Value::hash(out)
         }
-        Sv::Array(a) => {
+        Value::Array(a) => {
             let items = a.borrow();
             let list = items.iter().map(|v| if v.is_ref() { convert_binary(cmd, v) } else { Some(v.clone()) });
-            Sv::list(list.collect::<Option<_>>()?)
+            Value::list(list.collect::<Option<_>>()?)
         }
-        Sv::Ref(r) if val.is_scalar_ref() => {
+        Value::Ref(r) if val.is_scalar_ref() => {
             if cmd.no_binary {
                 return None;
             }
@@ -59,7 +57,7 @@ pub fn convert_binary(cmd: &Command, val: &Sv) -> Option<Sv> {
 }
 
 /// Text that is printed instead of binary data.
-fn describe_binary(cmd: &Command, val: &Sv) -> PStr {
+fn describe_binary(cmd: &Command, val: &Value) -> Str {
     let data = val.data();
     if val.is_unreadable() {
         warn_undef("pattern match (m//)");
@@ -85,21 +83,19 @@ fn is_text(d: &[u8]) -> bool {
 
 /// Are two values the same? Any binary data is the same as anything else if `any_binary` is set,
 /// because it isn't changed by the print conversion.
-///
-/// @perl main::IsEqual
-pub fn is_equal(a: &Sv, b: &Sv, any_binary: bool) -> bool {
+pub fn is_equal(a: &Value, b: &Value, any_binary: bool) -> bool {
     match (a, b) {
-        (Sv::Ref(_), _) if a.is_scalar_ref() => any_binary || (b.is_scalar_ref() && a.data() == b.data()),
-        (Sv::Hash(x), Sv::Hash(y)) => {
+        (Value::Ref(_), _) if a.is_scalar_ref() => any_binary || (b.is_scalar_ref() && a.data() == b.data()),
+        (Value::Hash(x), Value::Hash(y)) => {
             let (x, y) = (x.borrow(), y.borrow());
-            let same = |(k, v): (&PStr, &Sv)| is_equal(v, y.get(k).unwrap_or(&Sv::Undef), any_binary);
+            let same = |(k, v): (&Str, &Value)| is_equal(v, y.get(k).unwrap_or(&Value::Undef), any_binary);
             x.len() == y.len() && x.iter().all(same)
         }
-        (Sv::Array(x), Sv::Array(y)) => {
+        (Value::Array(x), Value::Array(y)) => {
             let (x, y) = (x.borrow(), y.borrow());
             x.len() == y.len() && x.iter().zip(y.iter()).all(|(v, w)| is_equal(v, w, any_binary))
         }
-        _ => a.to_pstr() == b.to_pstr(), // (for other references these are their addresses)
+        _ => a.to_str() == b.to_str(), // (for other references these are their addresses)
     }
 }
 
@@ -109,12 +105,12 @@ const C_ESCAPES: [(u8, u8); 4] = [(b'\n', b'n'), (b'\r', b'r'), (b'\t', b't'), (
 impl Command {
     /// Make a value printable in one line: control characters are escaped (`-ec`) or replaced,
     /// and white space at the end is removed.
-    pub fn one_line(&self, val: &PStr) -> PStr {
+    pub fn one_line(&self, val: &Str) -> Str {
         let line = wide::changed(val, self.one_line_of_bytes(val));
         if line.is_utf8() && !self.escape_c { wide::trim_end(&line) } else { line }
     }
 
-    fn one_line_of_bytes(&self, val: &[u8]) -> PStr {
+    fn one_line_of_bytes(&self, val: &[u8]) -> Str {
         if !self.escape_c {
             if !val.iter().any(u8::is_ascii_control) {
                 return trim_end(val).into();
@@ -138,25 +134,21 @@ impl Command {
     }
 
     /// Text for a value of any type, as it is shown by `-diff`.
-    ///
-    /// @perl main::Printable
-    pub fn printable(&self, et: &mut ExifTool, val: &Sv) -> PStr {
+    pub fn printable(&self, et: &mut ExifTool, val: &Value) -> Str {
         let text = match val {
             v if v.is_ref() && self.structured => {
-                load_module("XMP");
+                require("XMP");
                 crate::formats::xmp_struct::serialize_struct(et, v)
             }
-            Sv::Array(l) => Sv::join(&self.list_sep, l.borrow().iter()),
+            Value::Array(l) => Value::join(&self.list_sep, l.borrow().iter()),
             v if v.is_scalar_ref() => format!("(Binary data {} bytes)", val.data_len()).into(),
-            v => v.to_pstr(),
+            v => v.to_str(),
         };
         self.one_line(&text)
     }
 
     /// Number of columns of a description. (Descriptions in other languages may contain UTF-8
     /// characters.)
-    ///
-    /// @perl main::LengthUTF8
     pub fn text_width(&self, s: &[u8]) -> usize {
         if self.count_columns { columns(&String::from_utf8_lossy(s)) } else { s.len() }
     }
@@ -169,31 +161,31 @@ mod tests {
     #[test]
     fn binary() {
         let mut cmd = Command::default();
-        let text = |cmd: &Command, v: Sv| convert_binary(cmd, &v).map(|v| v.to_text());
-        assert_eq!(text(&cmd, Sv::bin("abc")).as_deref(), Some("(Binary data 3 bytes, use -b option to extract)"));
+        let text = |cmd: &Command, v: Value| convert_binary(cmd, &v).map(|v| v.to_text());
+        assert_eq!(text(&cmd, Value::bin("abc")).as_deref(), Some("(Binary data 3 bytes, use -b option to extract)"));
         let desc = "Binary data 1000 bytes";
-        assert_eq!(text(&cmd, Sv::bin(desc)).as_deref(), Some("(Binary data 1000 bytes, use -b option to extract)"));
+        assert_eq!(text(&cmd, Value::bin(desc)).as_deref(), Some("(Binary data 1000 bytes, use -b option to extract)"));
         cmd.html = Html::Table;
-        assert_eq!(text(&cmd, Sv::bin("")).as_deref(), Some("(Binary data 0 bytes)"));
-        let unreadable = Sv::new_ref(Sv::Undef);
+        assert_eq!(text(&cmd, Value::bin("")).as_deref(), Some("(Binary data 0 bytes)"));
+        let unreadable = Value::new_ref(Value::Undef);
         assert_eq!(text(&cmd, unreadable.clone()).as_deref(), Some("(Binary data  bytes)"));
         cmd.binary = Binary::Encoded;
         assert_eq!(text(&cmd, unreadable), None);
-        assert_eq!(text(&cmd, Sv::bin("")).as_deref(), Some(""));
+        assert_eq!(text(&cmd, Value::bin("")).as_deref(), Some(""));
         cmd.no_binary = true;
-        assert_eq!(text(&cmd, Sv::list(vec![Sv::from("a"), Sv::bin("")])), None);
+        assert_eq!(text(&cmd, Value::list(vec![Value::from("a"), Value::bin("")])), None);
     }
 
     #[test]
     fn equality() {
-        let l = |v: &[&str]| Sv::list(v.iter().map(|s| Sv::from(*s)).collect());
-        assert!(is_equal(&Sv::Int(12), &Sv::from("12"), false));
+        let l = |v: &[&str]| Value::list(v.iter().map(|s| Value::from(*s)).collect());
+        assert!(is_equal(&Value::Int(12), &Value::from("12"), false));
         assert!(is_equal(&l(&["a", "b"]), &l(&["a", "b"]), false));
         assert!(!is_equal(&l(&["a", "b"]), &l(&["a"]), false));
-        assert!(!is_equal(&l(&["a"]), &Sv::from("a"), false));
-        assert!(is_equal(&Sv::bin("a"), &Sv::from("x"), true));
-        assert!(!is_equal(&Sv::bin("a"), &Sv::from("a"), false));
-        assert!(is_equal(&Sv::bin("a"), &Sv::bin("a"), false));
+        assert!(!is_equal(&l(&["a"]), &Value::from("a"), false));
+        assert!(is_equal(&Value::bin("a"), &Value::from("x"), true));
+        assert!(!is_equal(&Value::bin("a"), &Value::from("a"), false));
+        assert!(is_equal(&Value::bin("a"), &Value::bin("a"), false));
     }
 
     #[test]

@@ -4,10 +4,10 @@
 
 use super::bytes::{cat, is_word, number, split_digits};
 use super::state::{Binary, Command};
-use crate::engine::files::{forward_slashes, is_pc, real_path, windows_long_path};
 use crate::engine::ExifTool;
-use crate::perl::symtab::is_windows;
-use crate::perl::{PStr, Sv};
+use crate::engine::files::{forward_slashes, is_pc, real_path, windows_long_path};
+use crate::sys::system::is_windows;
+use crate::value::{Str, Value};
 
 /// Format codes for a part of the name of the source file or a tag.
 const NAME_CODES: &[u8] = b"dDfFeEtgso";
@@ -73,13 +73,13 @@ pub fn has_tag_codes(fmt: &[u8]) -> bool {
 #[derive(Default)]
 pub struct TagParts {
     /// %t: tag name
-    pub tag: PStr,
+    pub tag: Str,
     /// %g: group names by family
-    pub groups: Vec<PStr>,
+    pub groups: Vec<Str>,
     /// %s: suggested extension
-    pub ext: PStr,
+    pub ext: Str,
     /// %o: original file name
-    pub original: PStr,
+    pub original: Str,
 }
 
 /// The parts of a file name.
@@ -109,9 +109,7 @@ fn split_name(file: &[u8]) -> Option<Parts<'_>> {
 
 /// Replace the format codes in a file name by parts of the name of a source file. `None` if this
 /// name can't be split into its parts.
-///
-/// @perl main::FilenameSPrintf
-pub fn filename_sprintf(fmt: &PStr, file: &PStr, extra: &TagParts) -> Option<PStr> {
+pub fn filename_sprintf(fmt: &Str, file: &Str, extra: &TagParts) -> Option<Str> {
     // return the format string right away if there are no codes
     if !has_name_codes(fmt) {
         return Some(fmt.clone());
@@ -197,7 +195,7 @@ fn split_levels(dir: &[u8]) -> Vec<&[u8]> {
 
 /// Remove double slashes, except at the beginning to allow Windows UNC paths
 /// (`s{(?!^)//}{/}g`).
-fn remove_double_slashes(name: Vec<u8>) -> PStr {
+fn remove_double_slashes(name: Vec<u8>) -> Str {
     let mut out: Vec<u8> = Vec::with_capacity(name.len());
     let mut i = 0;
     while i < name.len() {
@@ -208,8 +206,6 @@ fn remove_double_slashes(name: Vec<u8>) -> PStr {
 }
 
 /// Index as letters: a, b, c, ... z, aa, ab...
-///
-/// @perl main::Num2Alpha
 fn num_to_alpha(mut num: i64) -> String {
     let mut s = String::new();
     loop {
@@ -228,8 +224,6 @@ fn padded(num: i64, width: i64) -> String {
 }
 
 /// Does a path have wildcards?
-///
-/// @perl main::HasWildcards
 pub fn has_wildcards(path: &[u8]) -> bool {
     // (they aren't supported for Windows paths with the prefix for long paths)
     if is_windows() && path.len() > 3 && matches!(path[..4], [b'\\' | b'/', b'\\' | b'/', b'?', b'\\' | b'/']) {
@@ -239,18 +233,14 @@ pub fn has_wildcards(path: &[u8]) -> bool {
 }
 
 /// Use forward slashes in a file name on Windows.
-///
-/// @perl main::CleanFilename
-pub fn clean_filename(name: PStr) -> PStr {
+pub fn clean_filename(name: Str) -> Str {
     if name.contains(&b'\\') && is_pc() { forward_slashes(&name) } else { name }
 }
 
 /// Absolute path of a file, or `None` if it can't be determined. As with Perl's
 /// `Cwd::abs_path`, only the directory of the file must exist. `long_path` is the value of the
 /// option for long paths on Windows.
-///
-/// @perl main::AbsPath
-pub fn abs_path(file: &PStr, long_path: &Sv) -> Option<PStr> {
+pub fn abs_path(file: &Str, long_path: &Value) -> Option<Str> {
     if *file == "*" {
         return None; // (this name stands for all files in a database)
     }
@@ -261,7 +251,7 @@ pub fn abs_path(file: &PStr, long_path: &Sv) -> Option<PStr> {
 impl Command {
     /// Make a file name from a format and the name of the source file. `None`, after a warning, if
     /// this isn't possible.
-    pub fn format_name(&self, fmt: &PStr, file: &PStr, extra: &TagParts) -> Option<PStr> {
+    pub fn format_name(&self, fmt: &Str, file: &Str, extra: &TagParts) -> Option<Str> {
         let name = filename_sprintf(fmt, file, extra);
         if name.is_none() {
             self.warn(cat!["Error: Bad pattern match for file ", file, "\n"]);
@@ -271,15 +261,13 @@ impl Command {
 
     /// Same as [`Command::format_name`] for a format without codes for tags. An empty name if this
     /// isn't possible.
-    pub fn name_for(&self, fmt: &PStr, file: &PStr) -> PStr {
+    pub fn name_for(&self, fmt: &Str, file: &Str) -> Str {
         self.format_name(fmt, file, &TagParts::default()).unwrap_or_default()
     }
 
     /// Replace the codes %c and %C by a number so that the file doesn't exist yet. A name
     /// equal to `ok_file` can be used even if the file exists.
-    ///
-    /// @perl main::NextUnusedFilename
-    pub fn next_unused_filename(&mut self, fmt: PStr, ok_file: Option<&PStr>) -> PStr {
+    pub fn next_unused_filename(&mut self, fmt: Str, ok_file: Option<&Str>) -> Str {
         if next_code(&fmt, 0, b"lun", NUMBER_CODES).is_none() {
             return fmt;
         }
@@ -302,7 +290,7 @@ impl Command {
                 // (absolute paths take much longer, and thousands of names may be in use)
                 let id = ok_id.and_then(|_| super::files::file_id(&name));
                 let is_other = id.is_some() && id != ok_id;
-                let full = |name: &PStr| abs_path(name, &Sv::Int(1));
+                let full = |name: &Str| abs_path(name, &Value::Int(1));
                 if !is_other && full(&name).is_some_and(|p| full(ok_file) == Some(p)) {
                     return ok_file.clone();
                 }
@@ -316,7 +304,7 @@ impl Command {
     }
 
     /// Replace the codes %c and %C for the n-th try to find an unused name.
-    fn numbered_name(&mut self, fmt: &[u8], copy: i64) -> PStr {
+    fn numbered_name(&mut self, fmt: &[u8], copy: i64) -> Str {
         let mut out: Vec<u8> = Vec::new();
         let mut pos = 0;
         while let Some(code) = next_code(fmt, pos, b"lun", NUMBER_CODES) {
@@ -363,9 +351,7 @@ impl Command {
     }
 
     /// File extension for the value of a tag.
-    ///
-    /// @perl main::SuggestedExtension
-    pub fn suggested_extension(&self, et: &mut ExifTool, val: &[u8], tag: &[u8]) -> PStr {
+    pub fn suggested_extension(&self, et: &mut ExifTool, val: &[u8], tag: &[u8]) -> Str {
         if self.binary != Binary::Raw {
             return "txt".into();
         }
@@ -386,7 +372,7 @@ impl Command {
             "wav"
         } else if tag == b"OriginalRawImage" {
             match et.get_value("OriginalRawFileName", None).defined() {
-                Some(name) => return raw_extension(&name.to_pstr()),
+                Some(name) => return raw_extension(&name.to_str()),
                 None => data_extension(val, tag),
             }
         } else {
@@ -397,7 +383,7 @@ impl Command {
 }
 
 /// Extension of an original raw file.
-fn raw_extension(name: &[u8]) -> PStr {
+fn raw_extension(name: &[u8]) -> Str {
     let ext = name.iter().rposition(|&b| b == b'.').map_or(name, |i| &name[i + 1..]);
     if ext.is_empty() || ext == b"0" { "raw".into() } else { ext.to_ascii_lowercase().into() }
 }

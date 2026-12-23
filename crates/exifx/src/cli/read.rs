@@ -6,17 +6,18 @@ use super::files::{compressed_type, Outcome, TextFile};
 use super::names::{filename_sprintf, TagParts};
 use super::signals::{set_temporary, Temp};
 use super::state::{Command, Html, Json, Originals};
+use crate::engine::ExifTool;
 use crate::engine::extract::Source;
 use crate::engine::files::split_file_name;
 use crate::engine::info::Info;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::ExifTool;
-use crate::perl::{wide, PStr, Sv};
+use crate::unicode::wide;
+use crate::value::{Str, Value};
 
-/// `$et->ImageInfo($src, \@tags, \%opts)`: read a file. `tags` has the tags to extract (all if
+/// `ImageInfo`: read a file. `tags` has the tags to extract (all if
 /// it is empty), and is replaced by the list of tag keys in the order they should be printed.
-pub fn image_info(et: &mut ExifTool, src: Source, tags: &mut Vec<PStr>, opts: &[(&str, Sv)]) -> Info {
+pub fn image_info(et: &mut ExifTool, src: Source, tags: &mut Vec<Str>, opts: &[(&str, Value)]) -> Info {
     let saved = et.options.clone();
     (et.filename, et.raf) = match src {
         Source::File(name) => (Some(name), None),
@@ -33,29 +34,27 @@ pub fn image_info(et: &mut ExifTool, src: Source, tags: &mut Vec<PStr>, opts: &[
     info
 }
 
-/// `$et->GetInfo('Warning', 'Error')`
+/// `GetInfo`
 pub fn error_info(et: &mut ExifTool) -> Info {
     et.get_info_for(&["Warning", "Error"])
 }
 
 /// What was read from a file: the values, and all tag keys in the order they are printed.
-pub type Found = (Info, Vec<PStr>);
+pub type Found = (Info, Vec<Str>);
 
 /// The names of the file that is processed.
 struct Names {
     /// File on the command line or in a directory.
-    orig: PStr,
+    orig: Str,
     /// File that is read, which may be another one (`-srcfile`).
-    file: PStr,
+    file: Str,
     /// What is opened to read it: a command if it is compressed.
-    src: PStr,
+    src: Str,
 }
 
 impl Command {
     /// Read the information of a file and print it, or write the file.
-    ///
-    /// @perl main::GetImageInfo
-    pub fn get_image_info(&mut self, et: &mut ExifTool, orig: &PStr) {
+    pub fn get_image_info(&mut self, et: &mut ExifTool, orig: &Str) {
         // set window title for this file if necessary
         self.progress_title(orig);
         if orig.is_empty() && !self.w.has_output() {
@@ -135,7 +134,7 @@ impl Command {
             set_temporary(Temp::Text, None);
             if let Some(err) = info.get(&b"Error"[..]).filter(|e| e.truthy()) {
                 self.discard_text(et, t); // erase bad file
-                self.warn(cat!["Error: ", err.to_pstr(), " - ", file, "\n"]);
+                self.warn(cat!["Error: ", err.to_str(), " - ", file, "\n"]);
                 self.fail_file(et, &file);
                 return;
             }
@@ -170,13 +169,13 @@ impl Command {
     }
 
     /// Count a file that couldn't be read.
-    pub fn fail_file(&mut self, et: &mut ExifTool, file: &PStr) {
+    pub fn fail_file(&mut self, et: &mut ExifTool, file: &Str) {
         self.efile(et, file, Outcome::Error);
         self.count.bad += 1;
     }
 
     /// Determine the name of the source file based on the original input file name.
-    fn source_file(&mut self, et: &mut ExifTool, orig: &PStr) -> PStr {
+    fn source_file(&mut self, et: &mut ExifTool, orig: &Str) -> Str {
         if self.src_formats.is_empty() {
             return orig.clone();
         }
@@ -201,7 +200,7 @@ impl Command {
     }
 
     /// Set the names of the files for the groups File1 etc. (`-fileNUM` options).
-    fn set_alternate_files(&mut self, et: &mut ExifTool, orig: &PStr) {
+    fn set_alternate_files(&mut self, et: &mut ExifTool, orig: &Str) {
         for (group, fmt) in &self.alt_files {
             let name = if *fmt == "@" {
                 Some(orig.clone())
@@ -216,7 +215,7 @@ impl Command {
 
     /// Source to read a file from: this is a command if the file must be uncompressed first
     /// (`-z`). `None` if this can't be done.
-    fn source(&mut self, et: &mut ExifTool, file: &PStr) -> Option<PStr> {
+    fn source(&mut self, et: &mut ExifTool, file: &Str) -> Option<Str> {
         let Some(program) = compressed_type(file).filter(|_| self.unzip) else { return Some(file.clone()) };
         if !file.iter().all(|&b| b.is_ascii_alphanumeric() || b"-_.'/\\".contains(&b)) {
             self.warn("Error: Insecure zip file name. Skipped\n");
@@ -228,7 +227,7 @@ impl Command {
     }
 
     /// Decide if the information that was read for a condition can also be printed.
-    fn reusable_info(&mut self, et: &mut ExifTool, file: &PStr, (info, tags): Found) -> Option<Found> {
+    fn reusable_info(&mut self, et: &mut ExifTool, file: &Str, (info, tags): Found) -> Option<Found> {
         // can't make use of the information if verbose because we must reprocess
         // the file anyway to generate the verbose output
         // (also if writing just to avoid double-incrementing FileSequence)
@@ -241,12 +240,12 @@ impl Command {
     }
 
     /// `-restore_original` and `-delete_original`
-    fn restore_or_delete_original(&mut self, et: &mut ExifTool, file: &PStr, what: Originals) {
+    fn restore_or_delete_original(&mut self, et: &mut ExifTool, file: &Str, what: Originals) {
         if self.verbose.is_some() {
             self.progress(&self.vout.clone(), cat!["======== ", file]);
         }
         self.count.read += 1;
-        let original: PStr = cat![file, "_original"].into();
+        let original: Str = cat![file, "_original"].into();
         if !et.exists(&original, false) {
             return;
         }
@@ -269,7 +268,7 @@ impl Command {
 
     /// Open the output file for the text of a file. It is deleted if the program ends before it
     /// is complete. Counts the file as bad if it can't be opened.
-    fn open_text(&mut self, et: &mut ExifTool, file: &PStr, orig: &PStr) -> Option<TextFile> {
+    fn open_text(&mut self, et: &mut ExifTool, file: &Str, orig: &Str) -> Option<TextFile> {
         let text = self.open_output_file(et, orig, &TagParts::default());
         match &text {
             Some(t) if !t.append => set_temporary(Temp::Text, t.name.clone()),
@@ -289,7 +288,7 @@ impl Command {
     }
 
     /// Print the file name before its information.
-    fn print_file_name(&mut self, file: &PStr) {
+    fn print_file_name(&mut self, file: &Str) {
         let show_progress = self.progress.show == Some(true);
         let mut out = None;
         let other_format = self.is_raw_binary()
@@ -322,7 +321,7 @@ impl Command {
         et: &mut ExifTool,
         names: &Names,
         found: Option<Found>,
-        found_tags: Vec<PStr>,
+        found_tags: Vec<Str>,
     ) -> Option<Found> {
         if let Some(found) = found {
             if !self.tags.is_empty() && self.print_format.is_empty() {
@@ -337,13 +336,13 @@ impl Command {
             tags = self.tags.clone();
         } else {
             et.set_option("Duplicates", 1);
-            et.set_option("RequestTags", Sv::list(self.request_tags.iter().map(Sv::from).collect()));
+            et.set_option("RequestTags", Value::list(self.request_tags.iter().map(Value::from).collect()));
             if self.print_format.sets_tags {
                 // initialize options so we can set any tags we want
                 et.set("TAGS_FROM_FILE", 1);
                 et.set_option("MakerNotes", 1);
                 et.set_option("Struct", 2);
-                et.set_option("ListJoin", Sv::Undef);
+                et.set_option("ListJoin", Value::Undef);
                 if !et.option("CoordFormat").truthy() {
                     et.set_option("CoordFormat", "%d %d %.8f");
                 }
@@ -363,7 +362,7 @@ impl Command {
 
     /// Print warnings to stderr if using binary output (because we are likely ignoring them and
     /// piping stdout to a file), or if there is none of the requested information available.
-    fn check_errors(&mut self, et: &mut ExifTool, info: &Info, file: &PStr) {
+    fn check_errors(&mut self, et: &mut ExifTool, info: &Info, file: &Str) {
         if self.is_raw_binary() || info.is_empty() {
             let errors = error_info(et);
             if self.print_errors(et, &errors, file) {
@@ -390,7 +389,7 @@ impl Command {
             text.out.write(&self.section_trailer);
             text.out.write(&self.trailer);
         }
-        self.section_trailer = PStr::EMPTY;
+        self.section_trailer = Str::EMPTY;
         text.out.flush();
         set_temporary(Temp::Text, None);
         if line_count > 0 {

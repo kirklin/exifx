@@ -2,14 +2,14 @@
 //! Files with arguments: `-@ ARGFILE`, and the `-stay_open` feature, which keeps such a file
 //! open to run many commands with one process.
 
+use super::signals;
 use super::args::unescape;
 use super::bytes::{is_space, is_word, split_digits, trim_newline};
 use super::messages::print_stderr;
-use super::signals;
 use super::state::{App, StayOpen, StayOpenState};
 use crate::engine::out::from_text;
-use crate::perl::stat::Stat;
-use crate::perl::PStr;
+use crate::sys::stat::Stat;
+use crate::value::Str;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::time::Duration;
@@ -44,7 +44,7 @@ fn has_arg(arg: &[u8]) -> bool {
 }
 
 /// Read all arguments from a file.
-pub fn read_args(mut file: File) -> Vec<PStr> {
+pub fn read_args(mut file: File) -> Vec<Str> {
     let mut data = Vec::new();
     let _ = file.read_to_end(&mut data);
     let data = from_text(data);
@@ -54,9 +54,7 @@ pub fn read_args(mut file: File) -> Vec<PStr> {
 }
 
 /// The argument in a line of a file, or `None` if the line should be ignored.
-///
-/// @perl main::FilterArgfileLine
-fn filter_line(line: &[u8]) -> Option<PStr> {
+fn filter_line(line: &[u8]) -> Option<Str> {
     if line.starts_with(b"#") {
         // comment lines begin with '#'
         let text = line.strip_prefix(b"#[CSTR]")?;
@@ -83,7 +81,7 @@ fn filter_line(line: &[u8]) -> Option<PStr> {
 
 /// Remove white space before, and a single space after '=', '+=', '-=' or '<='
 /// (`s/^(-[-_0-9A-Z:]+#?)\s*([-+<]?=) ?/$1$2/i`).
-fn remove_spaces(arg: &[u8]) -> Option<PStr> {
+fn remove_spaces(arg: &[u8]) -> Option<Str> {
     let is_tag = |b: u8| is_word(b) || b == b'-' || b == b':';
     let mut n = 1 + arg.strip_prefix(b"-")?.iter().take_while(|&&b| is_tag(b)).count();
     if n < 2 {
@@ -105,7 +103,7 @@ fn remove_spaces(arg: &[u8]) -> Option<PStr> {
 
 impl StayOpen {
     /// Start to read from a new file.
-    pub fn start(&mut self, name: PStr, file: File) {
+    pub fn start(&mut self, name: Str, file: File) {
         self.is_pipe = name == "-" && is_pipe(&file);
         self.name = name; // remember the name of the file we have open
         self.buf.clear();
@@ -122,8 +120,6 @@ fn is_pipe(file: &File) -> bool {
 impl App {
     /// Read arguments from the `-stay_open` file. Waits until an -execute, -stay_open or -@
     /// option is available, or until there is an error reading the file.
-    ///
-    /// @perl main::ReadStayOpen
     pub fn read_stay_open(&mut self) {
         let mut new_args = Vec::new();
         let mut last_option = Vec::new();

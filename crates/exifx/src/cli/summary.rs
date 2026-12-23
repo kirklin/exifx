@@ -5,10 +5,10 @@
 use super::bytes::cat;
 use super::output::is_true;
 use super::state::{Command, Html, Originals, Overwrite};
+use crate::engine::{table, ExifTool};
 use crate::engine::files::Mode;
 use crate::engine::out::{to_text, OutFile};
-use crate::engine::{table, ExifTool};
-use crate::perl::stream::{self, LineEnd};
+use crate::engine::stdio::read_line;
 use std::io::Write;
 
 impl Command {
@@ -121,7 +121,7 @@ impl Command {
             // verify deletion unless "-delete_original!" was specified
             if what == (Originals::Delete { ask: true }) {
                 out.write(format!("{total:5} originals will be deleted!  Are you sure [y/n]? "));
-                let answer = stream::standard(0).read_line(&LineEnd::Text("\n".into())).to_ascii_lowercase();
+                let answer = read_line().to_ascii_lowercase();
                 if !matches!(answer.strip_suffix(b"\n").unwrap_or(&answer), b"y" | b"yes") {
                     self.warn("Originals not deleted.\n");
                     return false;

@@ -4,12 +4,13 @@
 use super::bytes::cat;
 use super::files::Outcome;
 use super::state::Command;
+use crate::strcat;
+use crate::engine::ExifTool;
 use crate::engine::files::Mode;
 use crate::engine::info::Info;
 use crate::engine::out::{to_text, write_stderr, OutFile, Output};
-use crate::engine::ExifTool;
-use crate::pcat;
-use crate::perl::{PStr, Regex, Sv};
+use crate::regex::Regex;
+use crate::value::{Str, Value};
 use std::cell::RefCell;
 use std::io::Write;
 
@@ -21,8 +22,6 @@ pub fn print_stderr(msg: impl AsRef<[u8]>) {
 impl Command {
     /// Print a warning, unless warnings are disabled. Messages that start with "Error" are
     /// always printed.
-    ///
-    /// @perl main::Warn
     pub fn warn(&self, msg: impl Output) {
         if self.quiet < 2 || msg.output().starts_with(b"Error") {
             write_stderr(msg);
@@ -30,14 +29,11 @@ impl Command {
     }
 
     /// Print a warning, and set the exit status to 1.
-    ///
-    /// @perl main::Error
     pub fn error(&mut self, msg: impl Output) {
         self.warn(msg);
         self.status = 1;
     }
 
-    /// @perl main::WarnOnce
     pub fn warn_once(&mut self, msg: impl AsRef<[u8]>) {
         let msg = msg.as_ref();
         if !self.warned.contains(msg) {
@@ -47,8 +43,6 @@ impl Command {
     }
 
     /// Print a warning about metadata, unless the NoWarning option suppresses it.
-    ///
-    /// @perl main::Warning
     pub fn warning(&self, et: &ExifTool, msg: impl AsRef<[u8]>) {
         let msg = msg.as_ref();
         if !is_suppressed(et, msg) {
@@ -62,19 +56,17 @@ impl Command {
     }
 
     /// Print the warnings and errors of a file. Returns true if there was an error.
-    ///
-    /// @perl main::PrintErrors
-    pub fn print_errors(&self, et: &ExifTool, info: &Info, file: &PStr) -> bool {
+    pub fn print_errors(&self, et: &ExifTool, info: &Info, file: &Str) -> bool {
         let value = |tag: &str| info.get(tag.as_bytes()).filter(|v| v.truthy());
         for tag in ["Warning", "Error"] {
             let Some(val) = value(tag) else { continue };
-            self.warn(pcat![tag, ": ", val.to_pstr(), " - ", file, "\n"]);
+            self.warn(strcat![tag, ": ", val.to_str(), " - ", file, "\n"]);
             if et.options.duplicates.truthy() {
                 let prefix = format!("{tag} ");
-                let mut keys: Vec<&PStr> = info.keys().filter(|k| k.starts_with(prefix.as_bytes())).collect();
+                let mut keys: Vec<&Str> = info.keys().filter(|k| k.starts_with(prefix.as_bytes())).collect();
                 keys.sort();
                 for key in keys {
-                    self.warn(pcat![tag, ": ", info[key].to_pstr(), " - ", file, "\n"]);
+                    self.warn(strcat![tag, ": ", info[key].to_str(), " - ", file, "\n"]);
                 }
             }
         }
@@ -82,9 +74,7 @@ impl Command {
     }
 
     /// Add the name of a file to one of the files given with `-efile`.
-    ///
-    /// @perl main::EFile
-    pub fn efile(&mut self, et: &mut ExifTool, entry: &PStr, outcome: Outcome) {
+    pub fn efile(&mut self, et: &mut ExifTool, entry: &Str, outcome: Outcome) {
         let Some(name) = self.efile[outcome as usize].clone() else { return };
         if entry.is_empty() || *entry == "-" {
             return;
@@ -112,8 +102,6 @@ impl Command {
     }
 
     /// Print a message with the number of the file, if it is time for one.
-    ///
-    /// @perl main::Progress
     pub fn progress(&mut self, out: &OutFile, msg: impl AsRef<[u8]>) {
         if let Some(text) = &self.progress.text {
             out.write(cat![msg, text, "\n"]);
@@ -124,7 +112,7 @@ impl Command {
     }
 
     /// Set the window title for the next file, if it is time for it.
-    pub fn progress_title(&mut self, orig: &PStr) {
+    pub fn progress_title(&mut self, orig: &Str) {
         let p = &mut self.progress;
         let Some(format) = &p.title else { return };
         if p.next.is_none_or(|next| p.count >= next) {
@@ -191,8 +179,6 @@ thread_local! {
 }
 
 /// Set the title of the terminal window, or reset it if the title is empty.
-///
-/// @perl main::SetWindowTitle
 pub fn set_window_title(title: &[u8]) {
     TITLE.with_borrow_mut(|cur| {
         if cur != title {
@@ -222,8 +208,8 @@ fn show_title(title: &[u8]) {
 /// Is a warning disabled by the NoWarning option?
 pub fn is_suppressed(et: &ExifTool, msg: &[u8]) -> bool {
     match &et.options.no_warning {
-        Sv::Undef => false,
-        re => Regex::cached(&re.to_pstr(), "").is_ok_and(|re| re.is_match(msg)),
+        Value::Undef => false,
+        re => Regex::cached(&re.to_str(), "").is_ok_and(|re| re.is_match(msg)),
     }
 }
 

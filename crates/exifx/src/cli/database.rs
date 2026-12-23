@@ -4,9 +4,10 @@
 use super::bytes::{cat, is_word};
 use super::names::abs_path;
 use super::state::{Command, Database};
-use crate::engine::value::{ordered_keys, ValueType};
 use crate::engine::ExifTool;
-use crate::perl::{catch_warnings, Hv, PStr, Sv};
+use crate::engine::value::{ordered_keys, ValueType};
+use crate::value::{Hv, Str, Value};
+use crate::warnings::catch_warnings;
 use crate::write::writer::{SetArg, SetOpts};
 
 /// Tags of a database entry, as if they had been read from a file. The names of tags with a
@@ -20,7 +21,7 @@ struct DatabaseTags {
 impl Command {
     /// Set the new values for a file from the imported database. Returns false, after a warning,
     /// if there is no entry for this file.
-    pub fn set_from_database(&mut self, et: &mut ExifTool, file: &PStr) -> bool {
+    pub fn set_from_database(&mut self, et: &mut ExifTool, file: &Str) -> bool {
         let is_json = self.csv == Some(Database::Json);
         let db_name = self.csv.map_or("", Database::name);
         // force UTF-8 if the database was JSON
@@ -73,9 +74,9 @@ impl Command {
     }
 
     /// Entry of the database for a file, which may be under its absolute path or in lower case.
-    fn database_entry(&self, name: &PStr, long_path: &Sv) -> Option<Hv> {
+    fn database_entry(&self, name: &Str, long_path: &Value) -> Option<Hv> {
         let get = |name: &[u8]| self.w.database.get(name).filter(|v| v.truthy());
-        let lower = |name: &PStr| name.to_ascii_lowercase();
+        let lower = |name: &Str| name.to_ascii_lowercase();
         let entry = get(name).or_else(|| {
             if *name == "*" {
                 return None;
@@ -118,7 +119,7 @@ impl DatabaseTags {
             if is_file_tag(&tag) {
                 continue;
             }
-            let mut groups: Vec<PStr> = tag.split(|&b| b == b':').map(PStr::from).collect();
+            let mut groups: Vec<Str> = tag.split(|&b| b == b':').map(Str::from).collect();
             let name = groups.pop().unwrap_or_default();
             while groups.len() < 2 {
                 groups.insert(0, "All".into());
@@ -145,8 +146,8 @@ fn is_file_tag(tag: &[u8]) -> bool {
 
 /// A tag that isn't imported. All parts of the name may have wildcards.
 struct Excluded {
-    groups: Vec<PStr>,
-    name: PStr,
+    groups: Vec<Str>,
+    name: Str,
 }
 
 impl Excluded {
@@ -162,7 +163,7 @@ impl Excluded {
             b"all#" => b"*#",
             _ => name,
         };
-        Excluded { groups: parts.into_iter().map(PStr::from).collect(), name: name.into() }
+        Excluded { groups: parts.into_iter().map(Str::from).collect(), name: name.into() }
     }
 
     fn matches(&self, tag: &[u8]) -> bool {

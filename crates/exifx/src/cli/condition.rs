@@ -4,77 +4,33 @@
 use super::bytes::{cat, find, trim_newline};
 use super::read::Found;
 use super::state::Command;
+use crate::engine::ExifTool;
+use crate::engine::expression::Scope;
 use crate::engine::extract::Source;
 use crate::engine::insert::Missing;
-use crate::engine::ExifTool;
-use crate::perl::eval::{self, Vars};
-use crate::perl::{collect_warnings, Hv, PStr, Sv};
-use std::cell::Cell;
-
-thread_local! {
-    /// `$end`: a condition called `End()`.
-    static END: Cell<bool> = const { Cell::new(false) };
-    /// `$endDir`: a condition called `EndDir()`.
-    static END_DIR: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Forget earlier calls of `End()` and `EndDir()`.
-pub fn reset() {
-    END.set(false);
-    END_DIR.set(false);
-}
-
-/// Should no more files be processed?
-pub fn end_requested() -> bool {
-    END.get()
-}
-
-/// Should the other files in this directory be skipped? (True only once.)
-pub fn take_end_dir() -> bool {
-    END_DIR.replace(false)
-}
-
-/// `Image::ExifTool::End()`: stop after this file.
-///
-/// @perl Image::ExifTool::End
-fn end() -> Sv {
-    END.set(true);
-    Sv::Int(1)
-}
-
-/// `Image::ExifTool::EndDir()`: skip the other files in this directory.
-///
-/// @perl Image::ExifTool::EndDir
-fn end_dir() -> Sv {
-    END_DIR.set(true);
-    Sv::Int(1)
-}
-
-crate::subs! { "Image::ExifTool" =>
-    Val End = |_et, _a| end();
-    Val EndDir = |_et, _a| end_dir();
-}
+use crate::value::{Hv, Str, Value};
+use crate::warnings::collect_warnings;
 
 impl Command {
     /// Evaluate the conditions for a file. Returns the information that was read for this if
     /// they are true, or `None`.
-    pub fn check_conditions(&mut self, et: &mut ExifTool, src: Source, file: &PStr) -> Option<Found> {
+    pub fn check_conditions(&mut self, et: &mut ExifTool, src: Source, file: &Str) -> Option<Found> {
         if self.fail_condition {
             return None;
         }
-        let mut tags: Vec<PStr> = Vec::new();
+        let mut tags: Vec<Str> = Vec::new();
         if !self.tags.is_empty() {
             // return all tags but explicitly mention tags on command line so
             // requested images will generate the appropriate warnings
             tags.push("*".into());
             tags.extend(self.tags.iter().cloned());
         }
-        let requested = Sv::list(self.request_tags.iter().map(Sv::from).collect());
+        let requested = Value::list(self.request_tags.iter().map(Value::from).collect());
         let mut opts = vec![
-            ("Duplicates", Sv::Int(1)),
+            ("Duplicates", Value::Int(1)),
             ("RequestTags", requested),
-            ("Verbose", Sv::Int(0)),
-            ("HtmlDump", Sv::Int(0)),
+            ("Verbose", Value::Int(0)),
+            ("HtmlDump", Value::Int(0)),
         ];
         if let Some(fast) = self.fast_condition {
             opts.push(("FastScan", fast.into()));
@@ -82,9 +38,9 @@ impl Command {
         // (a warning of the program itself while the file is read also makes the first condition fail)
         let (info, mut warnings) = collect_warnings(|| super::read::image_info(et, src, &mut tags, &opts));
         let mut values = Hv::new();
-        for condition in &self.conditions {
+        for condition in self.conditions.clone() {
             let (result, more) = collect_warnings(|| {
-                let expr = et.insert_tag_values(condition, Some(&tags), Missing::Info(&mut values), None, None);
+                let expr = et.insert_tag_values(&condition, Some(&tags), Missing::Info(&mut values), None, None);
                 self.evaluate(et, &expr.unwrap_or_default(), &values)
             });
             warnings.extend(more);
@@ -106,14 +62,13 @@ impl Command {
         Some((info, tags))
     }
 
-    /// Evaluate an expression with the tag values in `%info`.
-    fn evaluate(&self, et: &mut ExifTool, expr: &PStr, info: &Hv) -> Result<Sv, PStr> {
-        let mut vars = Vars::new();
-        vars.set("self", Sv::Et);
-        vars.set("_", self.topic.take());
-        vars.set_hash("info", info.clone());
-        let result = eval::compile_scalar(expr).and_then(|p| eval::run(et, &p, &mut vars));
-        self.topic.replace(vars.get("_"));
+    /// Evaluate an expression with these values of tags.
+    fn evaluate(&mut self, et: &mut ExifTool, expr: &Str, info: &Hv) -> Result<Value, Str> {
+        let mut scope = Scope { topic: self.topic.take(), info, end: false, end_dir: false };
+        let result = et.evaluate(expr, &mut scope);
+        self.end |= scope.end;
+        self.end_dir |= scope.end_dir;
+        self.topic.replace(scope.topic);
         result
     }
 }
@@ -121,5 +76,5 @@ impl Command {
 /// A warning or error without the place in the expression where it happened.
 fn message(msg: &[u8]) -> &[u8] {
     let msg = trim_newline(msg);
-    &msg[..find(msg, b" at (eval ").unwrap_or(msg.len())]
+    &msg[..find(msg, b" at ").unwrap_or(msg.len())]
 }

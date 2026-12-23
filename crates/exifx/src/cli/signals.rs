@@ -2,12 +2,12 @@
 //! Signals, and removing temporary files when the program is interrupted.
 
 use crate::engine::files::path;
-use crate::perl::PStr;
+use crate::value::Str;
 use std::cell::RefCell;
 
 thread_local! {
     /// `$tmpFile` and `$tmpText`: files to delete if the program ends early.
-    static TEMPORARY: RefCell<[Option<PStr>; 2]> = const { RefCell::new([None, None]) };
+    static TEMPORARY: RefCell<[Option<Str>; 2]> = const { RefCell::new([None, None]) };
 }
 
 /// Kinds of temporary files.
@@ -20,13 +20,13 @@ pub enum Temp {
 }
 
 /// Remember the name of an incomplete file, or that there is none any more.
-pub fn set_temporary(kind: Temp, name: Option<PStr>) {
+pub fn set_temporary(kind: Temp, name: Option<Str>) {
     system::set_name(kind as usize, name.as_ref());
     TEMPORARY.with_borrow_mut(|t| t[kind as usize] = name);
 }
 
 /// The name of the current temporary file.
-pub fn temporary(kind: Temp) -> Option<PStr> {
+pub fn temporary(kind: Temp) -> Option<Str> {
     TEMPORARY.with_borrow(|t| t[kind as usize].clone())
 }
 
@@ -44,7 +44,7 @@ pub use system::{ignore_during, install, interruptible, leave_to_worker, wait, C
 
 #[cfg(unix)]
 mod system {
-    use crate::perl::PStr;
+    use crate::value::Str;
     use std::ffi::{c_char, c_int, CString};
     use std::mem::MaybeUninit;
     use std::ptr::null_mut;
@@ -83,8 +83,6 @@ mod system {
     }
 
     /// A signal without effect, except that it ends a call of [`wait`].
-    ///
-    /// @perl main::SigCont
     extern "C" fn on_continue(_: c_int) {}
 
     /// Run a function whose calls of the system end with an error if a CONT signal is received.
@@ -125,8 +123,6 @@ mod system {
     }
 
     /// Only functions that are safe in a signal handler may be called here.
-    ///
-    /// @perl main::SigInt
     extern "C" fn on_interrupt(_: c_int) {
         if CRITICAL.load(SeqCst) {
             INTERRUPTED.store(true, SeqCst);
@@ -143,7 +139,7 @@ mod system {
         unsafe { libc::_exit(1) }
     }
 
-    pub fn set_name(i: usize, name: Option<&PStr>) {
+    pub fn set_name(i: usize, name: Option<&Str>) {
         let new = name.and_then(|n| CString::new(&n[..]).ok()).map_or(null_mut(), CString::into_raw);
         let old = NAMES[i].swap(new, SeqCst);
         if !old.is_null() {
@@ -176,7 +172,7 @@ mod system {
 #[cfg(windows)]
 mod system {
     use crate::engine::files::path;
-    use crate::perl::PStr;
+    use crate::value::Str;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::sync::Mutex;
@@ -201,8 +197,6 @@ mod system {
     }
 
     /// Returns 1 if nothing else should happen.
-    ///
-    /// @perl main::SigInt
     unsafe extern "system" fn on_interrupt(event: u32) -> i32 {
         const CTRL_C: u32 = 0;
         if event != CTRL_C {
@@ -241,7 +235,7 @@ mod system {
         std::thread::sleep(time);
     }
 
-    pub fn set_name(i: usize, name: Option<&PStr>) {
+    pub fn set_name(i: usize, name: Option<&Str>) {
         if let Ok(mut names) = NAMES.lock() {
             names[i] = name.map(|n| path(n));
         }
@@ -263,37 +257,6 @@ mod system {
             if INTERRUPTED.load(SeqCst) {
                 end();
             }
-        }
-    }
-}
-
-#[cfg(not(any(unix, windows)))]
-mod system {
-    use crate::perl::PStr;
-
-    pub fn install() {}
-
-    pub fn ignore_during<R>(f: impl FnOnce() -> R) -> R {
-        f()
-    }
-
-    pub fn interruptible<R>(f: impl FnOnce() -> R) -> R {
-        f()
-    }
-
-    pub fn leave_to_worker() {}
-
-    pub fn wait(time: std::time::Duration) {
-        std::thread::sleep(time);
-    }
-
-    pub fn set_name(_: usize, _: Option<&PStr>) {}
-
-    pub struct Critical(());
-
-    impl Critical {
-        pub fn begin() -> Critical {
-            Critical(())
         }
     }
 }

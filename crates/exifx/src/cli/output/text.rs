@@ -2,14 +2,14 @@
 //! Text output in all its variants, and HTML tables.
 
 use super::{Printer, Tag};
+use crate::strcat;
 use crate::cli::bytes::{cat, split_digits};
 use crate::cli::state::{Html, IdFormat};
-use crate::pcat;
-use crate::perl::PStr;
+use crate::value::Str;
 
 impl Printer<'_> {
     /// Tag ID for text output: "-" if it isn't a number.
-    fn text_id(&self, key: &PStr) -> PStr {
+    fn text_id(&self, key: &Str) -> Str {
         let (id, _) = self.tag_id(key, |id| {
             // /^(\d+)(\.\d+)?$/
             let (int, rest) = split_digits(&id);
@@ -30,13 +30,13 @@ impl Printer<'_> {
         let format = self.cmd.format;
         let desc = if format > 0 { tag.name.clone() } else { self.et.get_description(tag.key) };
         let id = self.cmd.show_id.map(|_| self.text_id(tag.key));
-        let val = self.cmd.one_line(&tag.val.to_pstr());
+        let val = self.cmd.one_line(&tag.val.to_str());
         let group = tag.group.as_ref();
         if self.cmd.html != Html::No {
             let desc = (format <= 1).then_some(&desc);
             self.print("<tr>");
             for cell in [group, id.as_ref(), desc, Some(&val)].into_iter().flatten() {
-                self.print(pcat!["<td>", cell, "</td>"]);
+                self.print(strcat!["<td>", cell, "</td>"]);
             }
             self.print("</tr>\n");
             return;
@@ -45,46 +45,46 @@ impl Printer<'_> {
         let after_id = if self.cmd.tab_format { "\t" } else { " " };
         let print_start = |p: &Self, before: &str, after: &str| {
             if let Some(g) = group {
-                p.print(pcat![before, g, after]);
+                p.print(strcat![before, g, after]);
             }
             if let Some(id) = &id {
-                p.print(pcat![id, after_id]);
+                p.print(strcat![id, after_id]);
             }
         };
         let line = if self.cmd.tab_format {
             print_start(self, "", "\t");
             if format <= 1 {
-                pcat![desc, "\t", val, "\n"]
+                strcat![desc, "\t", val, "\n"]
             } else {
                 // all values of a file are printed in one row at the end
                 // (but the groups and IDs are printed immediately)
                 self.row = Some(match self.row.take() {
-                    Some(row) => pcat![row, "\t", val],
+                    Some(row) => strcat![row, "\t", val],
                     None => val,
                 });
                 return;
             }
         } else if format < 0 {
             print_start(self, "[", "] ");
-            pcat![desc, "\n      ", val, "\n"]
+            strcat![desc, "\n      ", val, "\n"]
         } else if format <= 1 {
             self.aligned_line(group, id.as_ref(), &desc, &val)
         } else if format == 2 {
             print_start(self, "[", "] ");
-            pcat![tag.name, ": ", val, "\n"]
+            strcat![tag.name, ": ", val, "\n"]
         } else if self.cmd.arg_format {
             let suffix = if tag.key.contains(&b'#') { "#" } else { "" };
-            let group = group.map(|g| pcat![g, ":"]).unwrap_or_default();
-            pcat!["-", group, tag.name, suffix, "=", val, "\n"]
+            let group = group.map(|g| strcat![g, ":"]).unwrap_or_default();
+            strcat!["-", group, tag.name, suffix, "=", val, "\n"]
         } else {
             print_start(self, "", " ");
-            pcat![val, "\n"]
+            strcat![val, "\n"]
         };
         self.print(line);
     }
 
     /// The default format: columns are aligned as far as possible.
-    fn aligned_line(&self, group: Option<&PStr>, id: Option<&PStr>, desc: &PStr, val: &PStr) -> PStr {
+    fn aligned_line(&self, group: Option<&Str>, id: Option<&Str>, desc: &Str, val: &Str) -> Str {
         let mut line = Vec::new();
         let mut width = 0_usize; // width of the columns so far, without what is too long
         if let Some(g) = group {
@@ -102,11 +102,11 @@ impl Printer<'_> {
             line.push(b' ');
         }
         let desc_width = (32 + width).saturating_sub(line.len() + self.cmd.text_width(desc));
-        pcat![line, desc, " ".repeat(desc_width), ": ", val, "\n"]
+        strcat![line, desc, " ".repeat(desc_width), ": ", val, "\n"]
     }
 
     /// Print the name of a group in the HTML table.
-    pub(super) fn print_html_group(&self, group: &PStr) {
+    pub(super) fn print_html_group(&self, group: &Str) {
         let columns = 1 + i64::from((0..=1).contains(&self.cmd.format)) + i64::from(self.cmd.show_id.is_some());
         self.print(cat!["<tr><td colspan=", columns.to_string(), " bgcolor='#dddddd'>", group, "</td></tr>\n"]);
     }

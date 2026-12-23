@@ -18,12 +18,7 @@ pub fn catch<R>(f: impl FnOnce() -> R) -> Result<R, String> {
     // (nothing the function was using is trusted afterwards, see the caller)
     let result = panic::catch_unwind(AssertUnwindSafe(f));
     CATCHING.set(outer);
-    result.map_err(|payload| {
-        if payload.is::<crate::perl::Death>() {
-            panic::resume_unwind(payload); // (this ends the program)
-        }
-        MESSAGE.take().unwrap_or_else(|| "Internal error".into())
-    })
+    result.map_err(|_| MESSAGE.take().unwrap_or_else(|| "Internal error".into()))
 }
 
 /// Keep the messages of panics that are caught instead of printing them.

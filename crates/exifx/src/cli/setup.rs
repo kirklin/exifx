@@ -2,15 +2,16 @@
 //! What follows the arguments: check the combination of options, and set everything that depends
 //! on more than one of them.
 
-use super::args::{load_module, Parsed};
+use super::args::Parsed;
 use super::bytes::cat;
 use super::names::{abs_path, clean_filename};
 use super::read::image_info;
 use super::state::*;
+use crate::engine::{convert, filetype, ExifTool};
 use crate::engine::files::Mode;
+use crate::engine::modules::require;
 use crate::engine::out::OutFile;
-use crate::engine::{convert, filetype, table, ExifTool};
-use crate::perl::{num, PStr, Sv};
+use crate::value::{num, Str, Value};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -84,7 +85,7 @@ impl Command {
             if !self.w.has_output() {
                 return self.stop(if self.used_wildcards { "No matching files\n" } else { "No file specified\n" });
             }
-            self.files.push(PStr::EMPTY); // create file from nothing
+            self.files.push(Str::EMPTY); // create file from nothing
         }
         for file in &mut self.files {
             *file = clean_filename(std::mem::take(file)); // change to forward slashes if necessary
@@ -93,7 +94,7 @@ impl Command {
         self.set_new_values(et, parsed)?;
         self.multi_file = self.files.len() > 1;
         if !self.exclude.is_empty() {
-            et.set_option("Exclude", Sv::list(self.exclude.iter().map(Sv::from).collect()));
+            et.set_option("Exclude", Value::list(self.exclude.iter().map(Value::from).collect()));
         }
         self.set_binary_output(et);
         // sort by groups to look nicer depending on options
@@ -111,7 +112,7 @@ impl Command {
         }
         self.set_writable_types()?;
         // initialize alternate encoding flag
-        let charset = et.options.charset.to_pstr();
+        let charset = et.options.charset.to_str();
         // set flag to fix description lengths if necessary
         self.count_columns = charset == "UTF8" && !et.options.lang.str_eq("en");
         self.alt_charset = Some(charset).filter(|c| *c != "UTF8");
@@ -174,7 +175,7 @@ impl Command {
                 self.csv = None;
             }
             if self.charset.is_some() {
-                load_module("XMP");
+                require("XMP");
             }
         }
         if self.plot.is_some() {
@@ -226,7 +227,7 @@ impl Command {
         // (this may also be set by the API option)
         self.structured = et.option("Struct").truthy();
         if self.structured {
-            table::require("Image/ExifTool/XMPStruct.pl");
+            require("XMPStruct");
         }
     }
 
@@ -234,10 +235,10 @@ impl Command {
     fn set_structured_format(&mut self, et: &mut ExifTool) {
         if let Some(plot) = &mut self.plot {
             self.join_lists = false;
-            et.set_option("ListJoin", Sv::Undef);
+            et.set_option("ListJoin", Value::Undef);
             plot.settings(&et.option("Plot"));
         } else if self.xml {
-            load_module("XMP"); // for EscapeXML()
+            require("XMP"); // for EscapeXML()
             // switch to UTF-8 if we don't have a standard encoding name
             let charset = et.options.charset.to_text();
             let known = XML_CHARSETS.iter().find(|(name, _)| *name == charset);
@@ -257,7 +258,7 @@ impl Command {
                 self.join_lists = true;
             }
             if !self.join_lists {
-                et.set_option("ListJoin", Sv::Undef);
+                et.set_option("ListJoin", Value::Undef);
             }
             self.show_group = Some("1".into()); // always show group 1
             self.all_group = Some(true);
@@ -277,11 +278,11 @@ impl Command {
                 self.binary = Binary::Encoded;
             }
             if !self.join_lists {
-                et.set_option("ListJoin", Sv::Undef);
+                et.set_option("ListJoin", Value::Undef);
             }
             self.set_table_format();
         } else if self.structured {
-            et.set_option("ListJoin", Sv::Undef);
+            et.set_option("ListJoin", Value::Undef);
         } else {
             self.join_lists = true; // join lists for all other unstructured output formats
         }
@@ -336,7 +337,7 @@ impl Command {
 
     /// Determine if we should scan for only writable files.
     fn set_writable_types(&mut self) -> Step {
-        let Some(out) = self.w.out.clone().filter(PStr::truthy) else {
+        let Some(out) = self.w.out.clone().filter(Str::truthy) else {
             if self.is_writing() || self.originals.is_some() {
                 self.scan_writable = Some(Writable::Any);
             }
@@ -382,7 +383,7 @@ impl Command {
     }
 
     /// Sort files by the values of some tags (`-fileOrder`).
-    fn sort_files(&mut self, et: &ExifTool, mut files: Vec<PStr>) -> Vec<PStr> {
+    fn sort_files(&mut self, et: &ExifTool, mut files: Vec<Str>) -> Vec<Str> {
         let mut tool = ExifTool::new();
         if let Some(fast) = self.file_order_fast.filter(|f| *f != 0) {
             tool.set_option("FastScan", fast);
@@ -390,21 +391,21 @@ impl Command {
         tool.set_option("PrintConv", et.option("PrintConv"));
         tool.set_option("Duplicates", 0);
         // a leading dash reverses the order
-        let order: Vec<(PStr, bool)> = self
+        let order: Vec<(Str, bool)> = self
             .file_order
             .iter()
             .map(|t| t.strip_prefix(b"-").map_or((t.clone(), false), |t| (t.into(), true)))
             .collect();
-        let mut keys: HashMap<PStr, Vec<SortKey>> = HashMap::new();
+        let mut keys: HashMap<Str, Vec<SortKey>> = HashMap::new();
         for file in &files {
-            let mut tags: Vec<PStr> = order.iter().map(|(t, _)| t.clone()).collect();
+            let mut tags: Vec<Str> = order.iter().map(|(t, _)| t.clone()).collect();
             let info = image_info(&mut tool, self.infile(file, true), &mut tags, &[]);
             keys.insert(file.clone(), tags.iter().map(|t| SortKey::new(info.get(t))).collect());
         }
         let missing = SortKey::new(None);
         files.sort_by(|a, b| {
-            let compare = |(i, (_, reverse)): (usize, &(PStr, bool))| {
-                let key = |f: &PStr| keys.get(f).and_then(|k| k.get(i)).unwrap_or(&missing);
+            let compare = |(i, (_, reverse)): (usize, &(Str, bool))| {
+                let key = |f: &Str| keys.get(f).and_then(|k| k.get(i)).unwrap_or(&missing);
                 let cmp = key(a).cmp(key(b));
                 if *reverse { cmp.reverse() } else { cmp }
             };
@@ -416,12 +417,12 @@ impl Command {
 
     /// Store duplicate database information under absolute path and with standardized case.
     fn complete_database(&mut self, et: &ExifTool) {
-        let entries: Vec<(PStr, Sv)> = self.w.database.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let entries: Vec<(Str, Value)> = self.w.database.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         for (name, tags) in entries {
             let db = &mut self.w.database;
             // allow for backslashes in SourceFile
             let name = if name.contains(&b'\\') {
-                let name: PStr = super::bytes::replace(&name, b"\\", b"/").into();
+                let name: Str = super::bytes::replace(&name, b"\\", b"/").into();
                 db.insert(name.clone(), tags.clone());
                 name
             } else {
@@ -450,12 +451,12 @@ impl Command {
 /// Value of a tag for sorting files.
 enum SortKey {
     /// (numbers come first)
-    Number(Sv),
-    Text(PStr),
+    Number(Value),
+    Text(Str),
 }
 
 impl SortKey {
-    fn new(val: Option<&Sv>) -> SortKey {
+    fn new(val: Option<&Value>) -> SortKey {
         // (files without this tag come last)
         let Some(val) = val.filter(|v| v.is_defined()) else { return SortKey::Text("~".into()) };
         let mut n = val.clone();
@@ -463,7 +464,7 @@ impl SortKey {
             return SortKey::Number(n.numify());
         }
         // pad numbers to 12 digits to keep them sequential
-        let text = val.to_pstr();
+        let text = val.to_str();
         let mut out = Vec::new();
         let mut rest = &text[..];
         while !rest.is_empty() {

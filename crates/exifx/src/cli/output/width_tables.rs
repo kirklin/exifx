@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Ranges of characters by their width. (Made by tools/width.pl.)
+//! Ranges of characters by their width, from the data of Unicode 13.0.
 
 /// Characters that take two columns
 pub const WIDE: [(u32, u32); 81] = [

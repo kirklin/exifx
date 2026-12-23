@@ -5,11 +5,12 @@ use super::{is_equal, is_true, Printer, Tag};
 use crate::cli::bytes::{cat, split_digits};
 use crate::cli::state::{Binary, Command, Html, IdFormat, Json};
 use crate::engine::charset::{fix_utf8, is_utf8};
-use crate::engine::out::{OutFile, Output};
+use crate::engine::out::Output;
 use crate::engine::value::{ordered_keys, ValueType};
 use crate::formats::xmp::encode_base64;
-use crate::perl::num::{warn_undef, warn_undef_var};
-use crate::perl::{self, wide, Hv, PStr, Sv};
+use crate::unicode::wide;
+use crate::value::{Hv, Str, Value};
+use crate::value::num::{warn_undef, warn_undef_var};
 
 /// Delimiters of the two formats.
 struct Syntax {
@@ -46,9 +47,7 @@ impl Command {
     }
 
     /// Escape a string for JSON or PHP, and quote it if necessary.
-    ///
-    /// @perl main::EscapeJSON
-    pub(super) fn escape_json(&self, text: &PStr, quote: Quoting) -> Vec<u8> {
+    pub(super) fn escape_json(&self, text: &Str, quote: Quoting) -> Vec<u8> {
         let val = &text[..];
         let is_php = self.json == Some(Json::Php);
         if !quote.numbers {
@@ -96,22 +95,17 @@ impl Command {
                 s
             });
         }
-        // (each string is written on its own)
-        let is_utf8 = self.text_out.format.is_none() && OutFile::stdout().is_utf8();
-        if is_utf8 { out.output_utf8() } else { out.output() }.into_owned()
+        out.output().into_owned()
     }
 
     /// Add a value of any type to the output.
-    ///
-    /// @perl main::FormatJSON
-    fn format_json(&self, out: &mut Vec<u8>, val: &Sv, indent: &str, quote: Quoting) {
-        let _call = perl::enter("main::FormatJSON");
+    fn format_json(&self, out: &mut Vec<u8>, val: &Value, indent: &str, quote: Quoting) {
         let s = self.json_syntax();
         match val {
-            Sv::Array(list) => {
+            Value::Array(list) => {
                 let list = list.borrow();
-                if self.join_lists && !list.first().is_some_and(Sv::is_ref) {
-                    out.extend(self.escape_json(&Sv::join(&self.list_sep, list.iter()), quote));
+                if self.join_lists && !list.first().is_some_and(Value::is_ref) {
+                    out.extend(self.escape_json(&Value::join(&self.list_sep, list.iter()), quote));
                     return;
                 }
                 out.extend(s.open_list.bytes());
@@ -123,7 +117,7 @@ impl Command {
                 }
                 out.extend(s.close_list.bytes());
             }
-            Sv::Hash(h) => {
+            Value::Hash(h) => {
                 let h = h.borrow();
                 out.extend(s.open.bytes());
                 for (i, key) in ordered_keys(&h).iter().enumerate() {
@@ -132,14 +126,14 @@ impl Command {
                     }
                     let name = self.escape_json(key, Quoting { numbers: true, ..quote });
                     out.extend(cat!["\n", indent, "  ", name, s.separator, " "]);
-                    let v = h.get(key).unwrap_or(&Sv::Undef);
+                    let v = h.get(key).unwrap_or(&Value::Undef);
                     if self.show_id == Some(IdFormat::Hex) && *key == "id" {
                         if v.is_undef() {
                             warn_undef("pattern match (m//)");
                         }
                         // hack to force decimal id's to be printed as strings with -H
-                        if is_decimal(&v.to_pstr()) {
-                            out.extend(cat!["\"", v.to_pstr(), "\""]);
+                        if is_decimal(&v.to_str()) {
+                            out.extend(cat!["\"", v.to_str(), "\""]);
                             continue;
                         }
                     }
@@ -153,7 +147,7 @@ impl Command {
                 if v.is_undef() {
                     self.warn_undefined(quote);
                 }
-                out.extend(self.escape_json(&v.to_pstr(), quote));
+                out.extend(self.escape_json(&v.to_str(), quote));
             }
         }
     }
@@ -231,44 +225,37 @@ impl Printer<'_> {
         self.cmd.html != Html::No
     }
 
-    /// Print text with strings that have been encoded for the layers of the file.
-    fn print_encoded(&self, s: Vec<u8>) {
-        if let Some(t) = &self.text {
-            t.out.write_encoded(&s);
-        }
-    }
-
     pub(super) fn start_json(&mut self) {
         let s = self.cmd.json_syntax();
         let name = self.cmd.convert_file_name(self.et, self.file);
         let name = self.cmd.escape_json(&name, Quoting { numbers: true, is_binary: false });
         let comma = if self.cmd.comma { ",\n" } else { "" };
-        self.print_encoded(cat![comma, s.open, "\n  \"SourceFile\"", s.separator, " ", name]);
+        self.print(cat![comma, s.open, "\n  \"SourceFile\"", s.separator, " ", name]);
         self.cmd.comma = true;
     }
 
     pub(super) fn end_json(&mut self) {
         let close = self.cmd.json_syntax().close;
         if is_true(&self.last_group) {
-            self.print_encoded(cat!["\n  ", close]);
+            self.print(cat!["\n  ", close]);
         }
-        self.print_encoded(cat!["\n", close]);
+        self.print(cat!["\n", close]);
         self.cmd.comma = true;
     }
 
     /// Start an object for the tags of a group.
-    pub(super) fn start_json_group(&mut self, group: &PStr) {
+    pub(super) fn start_json_group(&mut self, group: &Str) {
         let s = self.cmd.json_syntax();
         let is_first = !is_true(&self.last_group);
         let close = if is_first { String::new() } else { format!("\n  {}", s.close) };
         let comma = if !is_first || self.cmd.comma { "," } else { "" };
-        self.print_encoded(cat![close, comma, "\n  \"", group, "\"", s.separator, " ", s.open]);
+        self.print(cat![close, comma, "\n  \"", group, "\"", s.separator, " ", s.open]);
         self.cmd.comma = false;
         self.printed.clear(); // allow duplicate names in different groups
     }
 
     pub(super) fn print_json(&mut self, tag: &Tag<'_>) {
-        let name: PStr = match &tag.group {
+        let name: Str = match &tag.group {
             Some(g) if self.cmd.group_for_all() => cat![g, ":", tag.name].into(),
             _ => tag.name.clone(),
         };
@@ -284,14 +271,14 @@ impl Printer<'_> {
         let comma = if self.cmd.comma { "," } else { "" };
         let mut out = cat![comma, "\n", indent, "\"", name, "\"", separator, " "];
         self.cmd.format_json(&mut out, &val, indent, self.json_quoting(tag.is_binary));
-        self.print_encoded(out);
+        self.print(out);
         self.cmd.comma = true;
     }
 
     /// An object with the value and more information about the tag (`-l`, `-D`, `-t`).
-    fn json_details(&mut self, tag: &Tag<'_>) -> Sv {
+    fn json_details(&mut self, tag: &Tag<'_>) -> Value {
         let mut h = Hv::new();
-        let mut add = |key: &str, val: Sv| _ = h.insert(key.into(), val);
+        let mut add = |key: &str, val: Value| _ = h.insert(key.into(), val);
         add("val", tag.val.clone());
         if self.cmd.show_id.is_some() {
             let (id, lang) = self.tag_id(tag.key, |id| id);
@@ -326,7 +313,7 @@ impl Printer<'_> {
                 }
             }
         }
-        Sv::hash(h)
+        Value::hash(h)
     }
 
     /// Bytes in hexadecimal, up to the length given by the LimitLongValues option.
@@ -346,7 +333,7 @@ impl Printer<'_> {
 mod tests {
     use super::*;
 
-    fn escape(cmd: &Command, s: impl Into<PStr>) -> String {
+    fn escape(cmd: &Command, s: impl Into<Str>) -> String {
         String::from_utf8(cmd.escape_json(&s.into(), Quoting::default())).unwrap()
     }
 
@@ -388,16 +375,16 @@ mod tests {
     #[test]
     fn json_values() {
         let mut cmd = Command { json: Some(Json::Json), ..Command::default() };
-        let list = Sv::list(vec![Sv::from("a"), Sv::Int(1)]);
+        let list = Value::list(vec![Value::from("a"), Value::Int(1)]);
         let mut h = Hv::new();
         h.insert("b".into(), list.clone());
-        h.insert("a".into(), Sv::from("x"));
-        let format = |cmd: &Command, v: &Sv| {
+        h.insert("a".into(), Value::from("x"));
+        let format = |cmd: &Command, v: &Value| {
             let mut out = Vec::new();
             cmd.format_json(&mut out, v, "  ", Quoting::default());
             String::from_utf8(out).unwrap()
         };
-        assert_eq!(format(&cmd, &Sv::hash(h)), "{\n    \"a\": \"x\",\n    \"b\": [\"a\",1]\n  }");
+        assert_eq!(format(&cmd, &Value::hash(h)), "{\n    \"a\": \"x\",\n    \"b\": [\"a\",1]\n  }");
         cmd.join_lists = true;
         assert_eq!(format(&cmd, &list), "\"a, 1\"");
     }

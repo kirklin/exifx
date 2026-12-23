@@ -3,11 +3,12 @@
 
 use super::bytes::{find, is_word};
 use super::state::Command;
+use crate::engine::ExifTool;
 use crate::engine::files::{path, Mode};
 use crate::engine::insert::{KeyCache, Missing};
 use crate::engine::out::{from_text, OutFile};
-use crate::engine::ExifTool;
-use crate::perl::{wide, PStr};
+use crate::unicode::wide;
+use crate::value::Str;
 use std::io::Read;
 
 /// A section of the print format: "#[HEAD]" etc. at the start of a line.
@@ -40,7 +41,7 @@ const SECTIONS: [(Section, &str); 6] = [
 /// Lines of each section (`%printFmt`).
 #[derive(Clone, Default)]
 pub struct PrintFormat {
-    sections: [Option<Vec<PStr>>; 6],
+    sections: [Option<Vec<Str>>; 6],
     /// The format sets tags with the SetTags function.
     pub sets_tags: bool,
 }
@@ -51,16 +52,16 @@ impl PrintFormat {
         !self.sets_tags && self.sections.iter().all(Option::is_none)
     }
 
-    fn lines(&self, section: Section) -> Option<&Vec<PStr>> {
+    fn lines(&self, section: Section) -> Option<&Vec<Str>> {
         self.sections[section as usize].as_ref()
     }
 
     /// Add a line.
-    fn add(&mut self, line: &PStr) -> bool {
+    fn add(&mut self, line: &Str) -> bool {
         let (section, text) = if line.starts_with(b"#") {
             let header = SECTIONS.iter().find_map(|(section, name)| {
                 let rest = line.strip_prefix(b"#[")?.strip_prefix(name.as_bytes())?.strip_prefix(b"]")?;
-                Some((*section, PStr::from(rest)))
+                Some((*section, Str::from(rest)))
             });
             match header {
                 Some(h) => h,
@@ -89,7 +90,7 @@ fn has_word(s: &[u8], word: &[u8]) -> bool {
 }
 
 /// Names of all tags in a print format or condition: `/\$\{?((?:[-_0-9A-Z]+:)*[-_0-9A-Z?*]+)/ig`
-pub fn requested_tags(expr: &[u8]) -> Vec<PStr> {
+pub fn requested_tags(expr: &[u8]) -> Vec<Str> {
     let is_name = |b: u8| is_word(b) || b == b'-';
     let mut tags = Vec::new();
     let mut pos = 0;
@@ -119,9 +120,7 @@ pub fn requested_tags(expr: &[u8]) -> Vec<PStr> {
 impl Command {
     /// Load the format for the -p option. The argument is the name of a file, or the format
     /// itself.
-    ///
-    /// @perl main::LoadPrintFormat, main::AddPrintFormat
-    pub fn load_print_format(&mut self, et: &mut ExifTool, arg: Option<PStr>, no_newline: bool) {
+    pub fn load_print_format(&mut self, et: &mut ExifTool, arg: Option<Str>, no_newline: bool) {
         let Some(arg) = arg else {
             self.error("Must specify file or expression for -p option\n");
             return;
@@ -141,7 +140,7 @@ impl Command {
         self.add_print_format(&line);
     }
 
-    fn add_print_format(&mut self, line: &PStr) {
+    fn add_print_format(&mut self, line: &Str) {
         if self.print_format.add(line) {
             self.request_tags.extend(requested_tags(line));
         }
@@ -152,10 +151,10 @@ impl Command {
         &mut self,
         et: &mut ExifTool,
         out: &OutFile,
-        name: Option<&PStr>,
-        tags: &[PStr],
+        name: Option<&Str>,
+        tags: &[Str],
     ) -> usize {
-        self.trailer = PStr::EMPTY;
+        self.trailer = Str::EMPTY;
         let mut line_count = 0;
         // repeat for each embedded document if necessary (only if -ee is used)
         let last_doc = if et.options.extract_embedded.truthy() { et.doc_count } else { 0 };
@@ -190,7 +189,7 @@ impl Command {
                 // silence warnings for "IF" and for sub-documents after the first
                 let silent = section == Section::If
                     || ((doc[0] > 1 || doc.len() > 1) && !et.options.ignore_minor_errors.truthy());
-                let mut text: Vec<PStr> = Vec::new();
+                let mut text: Vec<Str> = Vec::new();
                 for line in &lines {
                     let missing = if silent { Missing::Silent } else { Missing::Warn };
                     let cache = (last_doc != 0).then_some(&mut cache);
@@ -215,7 +214,7 @@ impl Command {
         line_count
     }
 
-    fn print_section(&mut self, section: Section, lines: &[PStr], out: &OutFile) {
+    fn print_section(&mut self, section: Section, lines: &[Str], out: &OutFile) {
         let text = wide::concat(lines);
         match section {
             Section::Sect => {
@@ -225,7 +224,7 @@ impl Command {
                     out.write(&self.section_trailer);
                     self.section = None;
                 }
-                self.section_trailer = PStr::EMPTY;
+                self.section_trailer = Str::EMPTY;
                 if !self.section.as_ref().is_some_and(|s| is_true(s)) {
                     out.write(&text);
                     self.section = Some(text);

@@ -16,12 +16,12 @@ use super::files::TextFile;
 use super::names::TagParts;
 use super::signals::{set_temporary, Temp};
 use super::state::{Binary, Command, Html, IdFormat};
+use crate::strcat;
+use crate::engine::ExifTool;
 use crate::engine::info::{get_tag_name, Info};
 use crate::engine::out::Output;
-use crate::engine::ExifTool;
-use crate::pcat;
-use crate::perl::num::to_uv;
-use crate::perl::{PStr, Sv};
+use crate::value::{Str, Value};
+use crate::value::num::to_uv;
 use rustc_hash::FxHashMap;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -30,48 +30,48 @@ struct Printer<'a> {
     cmd: &'a mut Command,
     et: &'a mut ExifTool,
     /// Name of the file, and the name given on the command line.
-    file: &'a PStr,
-    orig: &'a PStr,
+    file: &'a Str,
+    orig: &'a Str,
     info: Info,
     /// Where to print. This is opened for each tag with `-W`.
     text: Option<TextFile>,
     /// `$lineCount`: number of tags printed.
     line_count: usize,
     /// `$lastGroup`: group of the previous tags if they are printed under a heading.
-    last_group: PStr,
+    last_group: Str,
     /// `%noDups`: tags printed so far, for formats that don't allow duplicates.
-    printed: HashSet<PStr>,
+    printed: HashSet<Str>,
     /// `$noDups`
     no_duplicates: bool,
     /// `$line`: values of a file printed in one row.
-    row: Option<PStr>,
+    row: Option<Str>,
     /// `%csvInfo`: values by lower case tag name.
-    csv: HashMap<PStr, Option<PStr>>,
+    csv: HashMap<Str, Option<Str>>,
 }
 
 /// A tag to print.
 struct Tag<'t> {
-    key: &'t PStr,
-    name: PStr,
+    key: &'t Str,
+    name: Str,
     /// Position in the list of tags.
     index: usize,
     /// Group to print with the tag.
-    group: Option<PStr>,
+    group: Option<Str>,
     /// Undefined only for a missing tag with CSV output.
-    val: Sv,
+    val: Value,
     /// More values, if each item of a list is written to its own file.
-    more: VecDeque<Sv>,
+    more: VecDeque<Value>,
     /// `$isBinary`: the value is binary data.
     is_binary: bool,
 }
 
 /// `sprintf("0x%.4x", $id)`
-fn hex_id(id: &[u8]) -> PStr {
-    format!("0x{:04x}", to_uv(&PStr::from(id).into())).into()
+fn hex_id(id: &[u8]) -> Str {
+    format!("0x{:04x}", to_uv(&Str::from(id).into())).into()
 }
 
 /// The key of the tag that takes priority over a duplicate: "Make" for "Make (1)".
-fn priority_key(key: &PStr) -> Option<PStr> {
+fn priority_key(key: &Str) -> Option<Str> {
     let i = key.iter().position(|&b| b == b'(')?;
     Some(key.slice(..if i > 0 && key[i - 1] == b' ' { i - 1 } else { i }))
 }
@@ -82,10 +82,10 @@ impl Command {
         &mut self,
         et: &mut ExifTool,
         text: Option<&mut TextFile>,
-        file: &PStr,
-        orig: &PStr,
+        file: &Str,
+        orig: &Str,
         info: Info,
-        tags: Vec<PStr>,
+        tags: Vec<Str>,
     ) -> usize {
         // restore state of comma flag for this file if appending
         if let Some(t) = text.as_ref().filter(|t| t.append && self.text_out.overwrite & 0x02 != 0) {
@@ -120,7 +120,7 @@ impl Command {
             info,
             text: text.map(|t| t.clone()),
             line_count: 0,
-            last_group: PStr::EMPTY,
+            last_group: Str::EMPTY,
             printed: HashSet::new(),
             no_duplicates,
             row: None,
@@ -136,8 +136,8 @@ impl Command {
 }
 
 /// Number of the main document that each tag comes from.
-fn document_numbers(et: &ExifTool, info: &Info) -> FxHashMap<PStr, i64> {
-    let doc = |key: &PStr| {
+fn document_numbers(et: &ExifTool, info: &Info) -> FxHashMap<Str, i64> {
+    let doc = |key: &Str| {
         let g3 = et.tag_extra.get(key)?.group(3)?;
         let digits = &g3[g3.iter().position(u8::is_ascii_digit)?..];
         Some((key.clone(), super::bytes::number(super::bytes::split_digits(digits).0)))
@@ -152,7 +152,7 @@ impl Printer<'_> {
         }
     }
 
-    fn start_file(&mut self, tags: &[PStr]) {
+    fn start_file(&mut self, tags: &[Str]) {
         let Some(text) = &self.text else { return };
         // print file header (only once)
         if !self.cmd.header.is_empty() {
@@ -186,11 +186,11 @@ impl Printer<'_> {
         } else if self.cmd.csv.is_some() {
             self.save_csv();
         } else if let Some(row) = self.row.take().filter(|_| self.cmd.tab_format && self.cmd.format > 1) {
-            self.print(pcat![row, "\n"]);
+            self.print(strcat![row, "\n"]);
         }
     }
 
-    fn print_tag(&mut self, index: usize, key: &PStr) {
+    fn print_tag(&mut self, index: usize, key: &Str) {
         let Some((val, more, is_binary)) = self.tag_value(key) else { return };
         let mut tag = Tag { key, name: get_tag_name(key), index, group: None, val, more, is_binary };
         if !self.find_group(&mut tag) {
@@ -215,7 +215,7 @@ impl Printer<'_> {
     /// Print the value in one of the formats.
     fn print_value(&mut self, tag: &Tag<'_>) {
         if self.cmd.is_raw_binary() {
-            self.print(tag.val.to_pstr());
+            self.print(tag.val.to_str());
             if let Some(term) = &self.cmd.bin_term {
                 self.print(term);
             }
@@ -239,7 +239,7 @@ impl Printer<'_> {
 
     /// The value to print, more values if they are written to separate files, and whether it is
     /// binary data. `None` if this tag isn't printed.
-    fn tag_value(&mut self, key: &PStr) -> Option<(Sv, VecDeque<Sv>, bool)> {
+    fn tag_value(&mut self, key: &Str) -> Option<(Value, VecDeque<Value>, bool)> {
         let mut val = self.info.get(key).cloned().unwrap_or_default();
         let mut more = VecDeque::new();
         let is_binary = val.is_scalar_ref() && self.cmd.binary != Binary::Off;
@@ -265,10 +265,10 @@ impl Printer<'_> {
                         val = more.pop_front().unwrap_or_default();
                     } else {
                         let sep = self.cmd.bin_sep.clone().unwrap_or_else(|| "\n".into());
-                        val = Sv::join(sep, &list).into();
+                        val = Value::join(sep, &list).into();
                     }
                 } else if self.cmd.join_lists {
-                    val = Sv::join(&self.cmd.list_sep, &list).into();
+                    val = Value::join(&self.cmd.list_sep, &list).into();
                 }
             }
         }
@@ -288,7 +288,7 @@ impl Printer<'_> {
 
     /// Avoid extracting unsafe binary tags (eg. data blocks) with -b and -X, -j or -php, unless
     /// they were requested.
-    fn is_unwanted_block(&self, key: &PStr) -> bool {
+    fn is_unwanted_block(&self, key: &Str) -> bool {
         let name = key.split(|&b| b == b' ').next().unwrap_or_default().to_ascii_lowercase();
         self.et.tag_info.get(key).is_some_and(|t| t.protected() != 0)
             && !self.et.req_tag_lookup.contains(&name[..])
@@ -331,20 +331,20 @@ impl Printer<'_> {
     }
 
     /// Print a group as a heading.
-    fn print_group(&mut self, group: &PStr) {
+    fn print_group(&mut self, group: &Str) {
         if self.cmd.html != Html::No {
             self.print_html_group(group);
         } else if self.cmd.json.is_some() {
             self.start_json_group(group);
         } else {
-            self.print(pcat!["---- ", group, " ----\n"]);
+            self.print(strcat!["---- ", group, " ----\n"]);
         }
     }
 
     /// Open the output file for a tag. Returns false if it isn't written.
     fn open_tag_file(&mut self, tag: &Tag<'_>) -> bool {
         // determine suggested extension for output file
-        let ext = self.cmd.suggested_extension(self.et, &tag.val.to_pstr(), &tag.name);
+        let ext = self.cmd.suggested_extension(self.et, &tag.val.to_str(), &tag.name);
         let wanted = &self.cmd.text_out.ext;
         if !wanted.is_empty() && !wanted.get(&ext).or_else(|| wanted.get(&b"*"[..])).copied().unwrap_or(false) {
             if self.cmd.verbose() > 1 {
@@ -357,7 +357,7 @@ impl Printer<'_> {
             original = self.et.get_value("OriginalFileName", None);
         }
         let groups = self.et.get_all_groups_of(tag.key, false);
-        let parts = TagParts { tag: tag.name.clone(), groups, ext, original: original.to_pstr() };
+        let parts = TagParts { tag: tag.name.clone(), groups, ext, original: original.to_str() };
         self.text = self.cmd.open_output_file(self.et, self.orig, &parts);
         match &self.text {
             Some(t) if !t.append => set_temporary(Temp::Text, t.name.clone()),
@@ -381,9 +381,9 @@ impl Printer<'_> {
 
     /// ID and language code of a tag. A numeric ID is converted to hexadecimal if necessary, and
     /// other IDs are converted by a function.
-    fn tag_id(&self, key: &PStr, other: impl FnOnce(PStr) -> PStr) -> (PStr, Option<PStr>) {
+    fn tag_id(&self, key: &Str, other: impl FnOnce(Str) -> Str) -> (Str, Option<Str>) {
         let (id, lang) = self.et.get_tag_id(key);
-        let id = id.map(|id| id.to_pstr()).unwrap_or_default();
+        let id = id.map(|id| id.to_str()).unwrap_or_default();
         let id = if id.is_empty() || !id.iter().all(u8::is_ascii_digit) {
             other(id)
         } else if self.cmd.show_id == Some(IdFormat::Hex) {

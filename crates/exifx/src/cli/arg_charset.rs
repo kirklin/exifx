@@ -6,11 +6,11 @@
 //! the character set that the script gives.
 
 use crate::engine::charset::{charset_name, decompose, recompose, TextOrder};
-use crate::perl::PStr;
+use crate::value::Str;
 use std::collections::VecDeque;
 
 /// Change the arguments of a script to the character set that it has chosen with `-L` or `-charset`.
-pub fn recode(args: &mut VecDeque<PStr>) {
+pub fn recode(args: &mut VecDeque<Str>) {
     let Some(charset) = chosen_charset(args) else { return };
     for arg in args.iter_mut().filter(|a| !a.is_ascii()) {
         let chars = decompose(None, arg, "UTF8", TextOrder::Current);
@@ -20,7 +20,7 @@ pub fn recode(args: &mut VecDeque<PStr>) {
 
 /// The character set for values, or the one for file names. They are the same unless one of them isn't given. `None`
 /// stands for UTF-8.
-fn chosen_charset(args: &VecDeque<PStr>) -> Option<PStr> {
+fn chosen_charset(args: &VecDeque<Str>) -> Option<Str> {
     let (mut for_values, mut for_names) = (None, None);
     for (i, arg) in args.iter().enumerate() {
         if *arg == "-L" {
@@ -35,8 +35,8 @@ fn chosen_charset(args: &VecDeque<PStr>) -> Option<PStr> {
             }
         }
     }
-    let is_other = |c: &PStr| *c != "UTF8";
-    for_values.filter(is_other).or(for_names.filter(is_other))
+    let is_other = |c: &&str| *c != "UTF8";
+    for_values.filter(is_other).or(for_names.filter(is_other)).map(Str::from)
 }
 
 #[cfg(test)]
@@ -44,9 +44,9 @@ mod tests {
     use super::*;
 
     fn recoded(args: &str) -> Vec<Vec<u8>> {
-        let mut args: VecDeque<PStr> = args.split(' ').map(PStr::from).collect();
+        let mut args: VecDeque<Str> = args.split(' ').map(Str::from).collect();
         recode(&mut args);
-        args.into_iter().filter(|a| !a.is_ascii()).map(PStr::into_vec).collect()
+        args.into_iter().filter(|a| !a.is_ascii()).map(Str::into_vec).collect()
     }
 
     #[test]

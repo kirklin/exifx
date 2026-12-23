@@ -2,6 +2,7 @@
 //! RDF/XML output.
 
 use super::{is_equal, is_true, Printer, Tag};
+use crate::strcat;
 use crate::cli::bytes::cat;
 use crate::cli::state::Command;
 use crate::engine::charset::{fix_utf8, is_utf8};
@@ -9,10 +10,10 @@ use crate::engine::out::from_text;
 use crate::engine::value::{ordered_keys, ValueType};
 use crate::formats::html::escape_html_as;
 use crate::formats::xmp::{encode_base64, escape_xml, full_escape_xml};
-use crate::pcat;
-use crate::perl::num::{warn_undef, warn_undef_var};
-use crate::perl::pstr::Joined;
-use crate::perl::{self, wide, PStr, Sv};
+use crate::unicode::wide;
+use crate::value::{Str, Value};
+use crate::value::num::{warn_undef, warn_undef_var};
+use crate::value::string::Joined;
 use indexmap::IndexMap;
 
 /// Is this a control character that is invalid in XML?
@@ -31,23 +32,21 @@ fn xml_name(name: &[u8]) -> Vec<u8> {
 }
 
 /// Text with "\n" at the end of each line, which is replaced when it is written.
-fn lines_of(s: PStr) -> PStr {
+fn lines_of(s: Str) -> Str {
     let utf8 = s.is_utf8();
-    PStr::from(from_text(s.into_vec())).with_utf8(utf8)
+    Str::from(from_text(s.into_vec())).with_utf8(utf8)
 }
 
 impl Command {
     /// Clean a string for XML: escape characters, and replace control characters and malformed
     /// UTF-8.
-    ///
-    /// @perl main::CleanXML
-    fn clean_xml(&self, s: &PStr) -> PStr {
+    fn clean_xml(&self, s: &Str) -> Str {
         escape_xml(&self.valid_xml(s))
     }
 
-    fn valid_xml(&self, s: &PStr) -> PStr {
+    fn valid_xml(&self, s: &Str) -> Str {
         wide::map(s, |s| {
-            let mut s: PStr = s.iter().map(|&b| if is_invalid(b) { b'.' } else { b }).collect::<Vec<_>>().into();
+            let mut s: Str = s.iter().map(|&b| if is_invalid(b) { b'.' } else { b }).collect::<Vec<_>>().into();
             if self.alt_charset.is_none() {
                 fix_utf8(&mut s, None);
             }
@@ -56,15 +55,13 @@ impl Command {
     }
 
     /// Escape characters for HTML, in the character set of the output.
-    fn escape_html(&self, s: &PStr) -> PStr {
-        escape_html_as(s, self.alt_charset.as_ref().map(PStr::to_text).as_deref())
+    fn escape_html(&self, s: &Str) -> Str {
+        escape_html_as(s, self.alt_charset.as_ref().map(Str::to_text).as_deref())
     }
 
     /// Encode a string for XML. Binary data is encoded as base64. Returns the URI of the
     /// encoding if there is one.
-    ///
-    /// @perl main::EncodeXML
-    fn encode_xml(&self, s: &PStr) -> (PStr, Option<&'static str>) {
+    fn encode_xml(&self, s: &Str) -> (Str, Option<&'static str>) {
         let is_valid = self.alt_charset.is_some() || wide::all(s, |s| is_utf8(s, false) >= 0);
         if s.iter().any(|&b| is_invalid(b)) || !is_valid {
             (encode_base64(&wide::low_bytes(s), false), Some("http://www.w3.org/2001/XMLSchema#base64Binary"))
@@ -76,22 +73,19 @@ impl Command {
     }
 
     /// Format a value of any type, starting with the end of the opening tag.
-    ///
-    /// @perl main::FormatXML
-    fn format_xml(&self, val: &Sv, indent: &str, group: &[u8]) -> PStr {
-        let _call = perl::enter("main::FormatXML");
+    fn format_xml(&self, val: &Value, indent: &str, group: &[u8]) -> Str {
         match val {
-            Sv::Array(list) => {
+            Value::Array(list) => {
                 // convert list into an rdf:Bag
-                let mut out = Joined::from_start(pcat![">\n", indent, " <rdf:Bag>"]);
+                let mut out = Joined::from_start(strcat![">\n", indent, " <rdf:Bag>"]);
                 for v in list.borrow().iter() {
                     let item = self.format_xml(v, &format!("{indent}  "), group);
-                    out.push(&pcat!["\n", indent, "  <rdf:li", item, "</rdf:li>"]);
+                    out.push(&strcat!["\n", indent, "  <rdf:li", item, "</rdf:li>"]);
                 }
-                out.push(&pcat!["\n", indent, " </rdf:Bag>\n", indent]);
+                out.push(&strcat!["\n", indent, " </rdf:Bag>\n", indent]);
                 out.finish()
             }
-            Sv::Hash(h) => {
+            Value::Hash(h) => {
                 let h = h.borrow();
                 let mut out = Joined::from_start(" rdf:parseType='Resource'>".into());
                 for key in ordered_keys(&h) {
@@ -106,13 +100,13 @@ impl Command {
                         None => (group, key.to_vec()),
                     };
                     let token = cat![xml_name(ns), ":", xml_name(&name)];
-                    let v = self.format_xml(h.get(&key).unwrap_or(&Sv::Undef), &format!("{indent} "), group);
-                    out.push(&pcat!["\n", indent, " <", token, v, "</", token, ">"]);
+                    let v = self.format_xml(h.get(&key).unwrap_or(&Value::Undef), &format!("{indent} "), group);
+                    out.push(&strcat!["\n", indent, " <", token, v, "</", token, ">"]);
                 }
-                out.push(&pcat!["\n", indent]);
+                out.push(&strcat!["\n", indent]);
                 out.finish()
             }
-            Sv::Undef => {
+            Value::Undef => {
                 // (the list of the keys of a structure can contain names that don't exist)
                 warn_undef("pattern match (m//)");
                 if self.alt_charset.is_none() {
@@ -126,23 +120,20 @@ impl Command {
                 ">".into()
             }
             // (note: binary data should have already been converted)
-            v => match self.encode_xml(&v.to_pstr()) {
-                (text, Some(encoding)) => pcat![" rdf:datatype='", encoding, "'>\n", text],
-                (text, None) => pcat![">", text],
+            v => match self.encode_xml(&v.to_str()) {
+                (text, Some(encoding)) => strcat![" rdf:datatype='", encoding, "'>\n", text],
+                (text, None) => strcat![">", text],
             },
         }
     }
 }
 
 /// Add tag groups from structure fields to a list for xmlns.
-///
-/// @perl main::AddGroups
-fn add_groups(val: &Sv, group: &PStr, groups: &mut IndexMap<PStr, PStr>) {
-    let _call = perl::enter("main::AddGroups");
+fn add_groups(val: &Value, group: &Str, groups: &mut IndexMap<Str, Str>) {
     match val {
-        Sv::Hash(h) => {
+        Value::Hash(h) => {
             let h = h.borrow();
-            let mut keys: Vec<&PStr> = h.keys().collect();
+            let mut keys: Vec<&Str> = h.keys().collect();
             keys.sort();
             for key in keys {
                 if let Some(i) = key.iter().position(|&b| b == b':').filter(|_| *group != "JSON") {
@@ -153,15 +144,15 @@ fn add_groups(val: &Sv, group: &PStr, groups: &mut IndexMap<PStr, PStr>) {
                 }
             }
         }
-        Sv::Array(list) => list.borrow().iter().filter(|v| v.is_ref()).for_each(|v| add_groups(v, group, groups)),
+        Value::Array(list) => list.borrow().iter().filter(|v| v.is_ref()).for_each(|v| add_groups(v, group, groups)),
         _ => {}
     }
 }
 
 impl Printer<'_> {
-    pub(super) fn start_xml(&mut self, tags: &[PStr]) {
+    pub(super) fn start_xml(&mut self, tags: &[Str]) {
         // define namespaces for all tag groups
-        let mut groups: IndexMap<PStr, PStr> = IndexMap::new();
+        let mut groups: IndexMap<Str, Str> = IndexMap::new();
         for key in tags {
             let names = self.et.get_all_groups_of(key, false);
             let name = |i: usize| names.get(i).filter(|g| is_true(g)).cloned();
@@ -180,7 +171,7 @@ impl Printer<'_> {
         }
         let mut out = cat!["\n<rdf:Description rdf:about='", self.cmd.clean_xml(self.file), "'"];
         out.extend(b"\n  xmlns:et='http://ns.exiftool.org/1.0/'");
-        out.extend(cat![" et:toolkit='Image::ExifTool ", crate::engine::config::version(), "'"]);
+        out.extend(cat![" et:toolkit='Image::ExifTool ", crate::EXIFTOOL_VERSION, "'"]);
         for (g1, g0) in &groups {
             let is_internal = g0 == g1 && [&b"ExifTool"[..], b"File", b"Composite", b"Unknown"].contains(&&g0[..]);
             let uri = if is_internal { g0.to_vec() } else { cat![g0, "/", g1] };
@@ -204,7 +195,7 @@ impl Printer<'_> {
             // XML does not allow duplicate attributes
             if self.printed.insert(token.clone().into()) {
                 let val = lines_of(self.xml_attribute(&tag.val));
-                self.print(pcat!["\n ", token, "='", val, "'"]);
+                self.print(strcat!["\n ", token, "='", val, "'"]);
             }
             return;
         }
@@ -215,7 +206,7 @@ impl Printer<'_> {
         if self.cmd.format >= 0 {
             // normal output format (note: this will give
             // non-standard RDF/XML if there are any attributes)
-            self.print(pcat!["\n <", token, attributes, val, "</", token, ">"]);
+            self.print(strcat!["\n <", token, attributes, val, "</", token, ">"]);
             return;
         }
         // long format: description and both values
@@ -227,10 +218,10 @@ impl Printer<'_> {
             self.print(cat!["\n <", token, ">\n  <rdf:Description", attributes, ">"]);
             "\n  </rdf:Description>"
         };
-        self.print(pcat!["\n   <et:desc>", self.cmd.clean_xml(&desc), "</et:desc>"]);
+        self.print(strcat!["\n   <et:desc>", self.cmd.clean_xml(&desc), "</et:desc>"]);
         let mut num = Some(val);
         if self.et.options.print_conv.truthy() {
-            self.print(pcat!["\n   <et:prt", num.take().unwrap_or_default(), "</et:prt>"]);
+            self.print(strcat!["\n   <et:prt", num.take().unwrap_or_default(), "</et:prt>"]);
             // print ValueConv value only if different
             let v = self.et.get_value(tag.key, Some(ValueType::ValueConv)).or("");
             if !is_equal(&v, &tag.val, true) {
@@ -238,17 +229,17 @@ impl Printer<'_> {
             }
         }
         if let Some(num) = num {
-            self.print(pcat!["\n   <et:val", num, "</et:val>"]);
+            self.print(strcat!["\n   <et:val", num, "</et:val>"]);
         }
         self.print(cat![end, "\n </", token, ">"]);
     }
 
     /// A value in the short format, where each tag is an attribute.
-    fn xml_attribute(&mut self, val: &Sv) -> PStr {
+    fn xml_attribute(&mut self, val: &Value) -> Str {
         let val = if self.cmd.structured && val.is_ref() {
             crate::formats::xmp_struct::serialize_struct(self.et, val)
         } else {
-            val.to_pstr()
+            val.to_str()
         };
         if self.cmd.escape_html { self.cmd.escape_html(&self.cmd.valid_xml(&val)) } else { self.cmd.clean_xml(&val) }
     }
@@ -277,7 +268,7 @@ impl Printer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::perl::Hv;
+    use crate::value::Hv;
 
     #[test]
     fn names() {
@@ -290,22 +281,22 @@ mod tests {
     fn values() {
         // (results of the Perl function)
         let cmd = Command::default();
-        let f = |v: Sv| cmd.format_xml(&v, " ", b"XMP-x").to_string();
-        assert_eq!(f(Sv::from("a")), ">a");
+        let f = |v: Value| cmd.format_xml(&v, " ", b"XMP-x").to_string();
+        assert_eq!(f(Value::from("a")), ">a");
         assert_eq!(
-            f(Sv::from("a\x01")),
+            f(Value::from("a\x01")),
             " rdf:datatype='http://www.w3.org/2001/XMLSchema#base64Binary'>\nYQE=\n"
         );
-        let list = Sv::list(vec![Sv::from("a"), Sv::Int(2)]);
+        let list = Value::list(vec![Value::from("a"), Value::Int(2)]);
         assert_eq!(
             f(list.clone()),
             ">\n  <rdf:Bag>\n   <rdf:li>a</rdf:li>\n   <rdf:li>2</rdf:li>\n  </rdf:Bag>\n "
         );
         let mut h = Hv::new();
-        h.insert("b".into(), Sv::from("x"));
-        h.insert("dc:a".into(), Sv::from("y"));
+        h.insert("b".into(), Value::from("x"));
+        h.insert("dc:a".into(), Value::from("y"));
         assert_eq!(
-            f(Sv::hash(h)),
+            f(Value::hash(h)),
             " rdf:parseType='Resource'>\n  <XMP-x:b>x</XMP-x:b>\n  <dc:a>y</dc:a>\n "
         );
     }

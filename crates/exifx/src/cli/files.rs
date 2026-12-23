@@ -2,17 +2,16 @@
 //! Processing all files of a command: directories, filters by extension, and output files.
 
 use super::bytes::cat;
-use super::condition;
 use super::names::{self, clean_filename, parent_dir, TagParts};
 use super::state::{Binary, Command, Writable};
+use crate::engine::{table, ExifTool};
 use crate::engine::charset::is_utf8;
 use crate::engine::files::{path, path_bytes, split_file_name, Mode};
 use crate::engine::filetype::{can_write, get_file_type};
 use crate::engine::out::OutFile;
-use crate::engine::{table, ExifTool};
-use crate::perl::stat::Stat;
-use crate::perl::symtab::is_windows;
-use crate::perl::{self, PStr, Sv};
+use crate::sys::stat::Stat;
+use crate::sys::system::is_windows;
+use crate::value::{Str, Value};
 use std::io::Read;
 
 /// What happened to a file, for the lists of the `-efile` option.
@@ -30,7 +29,7 @@ pub enum Outcome {
 pub struct TextFile {
     pub out: OutFile,
     /// Name of the file, or `None` for the standard output.
-    pub name: Option<PStr>,
+    pub name: Option<Str>,
     /// The text is added to an existing file.
     pub append: bool,
 }
@@ -46,9 +45,7 @@ enum Accept {
 
 impl Command {
     /// Process all files on the command line, or only list them.
-    ///
-    /// @perl main::ProcessFiles
-    pub fn process_files(&mut self, et: &mut ExifTool, mut list: Option<&mut Vec<PStr>>) {
+    pub fn process_files(&mut self, et: &mut ExifTool, mut list: Option<&mut Vec<Str>>) {
         let charset = et.option("CharsetFileName");
         for file in self.files.clone() {
             let is_utf8 = self.utf8_names.contains(&file);
@@ -60,7 +57,7 @@ impl Command {
             if is_utf8 {
                 et.set_option("CharsetFileName", charset.clone());
             }
-            if condition::end_requested() {
+            if self.end {
                 break;
             }
         }
@@ -81,7 +78,7 @@ impl Command {
     }
 
     /// Process a file or directory from the command line.
-    fn process_file(&mut self, et: &mut ExifTool, file: &PStr, list: Option<&mut Vec<PStr>>) {
+    fn process_file(&mut self, et: &mut ExifTool, file: &Str, list: Option<&mut Vec<Str>>) {
         if !self.list_dir && et.is_directory(file) {
             self.multi_file = true;
             self.valid_file = true;
@@ -108,10 +105,10 @@ impl Command {
                 return;
             }
             self.do_file(et, file);
-            if condition::end_requested() {
+            if self.end {
                 self.warn(cat!["End called - ", file, "\n"]);
             }
-            if condition::take_end_dir() {
+            if std::mem::take(&mut self.end_dir) {
                 self.warn(cat!["EndDir called - ", file, "\n"]);
                 self.end_dirs.insert(split_file_name(file).0);
             }
@@ -119,7 +116,7 @@ impl Command {
     }
 
     /// Read or write a file. A failure inside the library is reported as an error of this file.
-    pub fn do_file(&mut self, et: &mut ExifTool, file: &PStr) {
+    pub fn do_file(&mut self, et: &mut ExifTool, file: &Str) {
         let options = et.options.clone();
         let result = super::panics::catch(|| self.get_image_info(et, file));
         if let Err(msg) = result {
@@ -137,10 +134,7 @@ impl Command {
     }
 
     /// Process the files in a directory, or only list them.
-    ///
-    /// @perl main::ScanDir
-    fn scan_dir(&mut self, et: &mut ExifTool, dir: &PStr, mut list: Option<&mut Vec<PStr>>) {
-        let _call = perl::enter("main::ScanDir");
+    fn scan_dir(&mut self, et: &mut ExifTool, dir: &Str, mut list: Option<&mut Vec<Str>>) {
         let charset = et.option("CharsetFileName");
         let mut dir = dir.clone();
         // recode as UTF-8 if necessary
@@ -166,7 +160,7 @@ impl Command {
         }
         let mut end_this_dir = false;
         for file in files {
-            let full: PStr = cat![dir, file].into();
+            let full: Str = cat![dir, file].into();
             if et.is_directory(&full) {
                 // ignore directories starting with "." by default
                 let skip = self.recurse == 0 || (self.recurse == 1 && file.starts_with(b"."));
@@ -174,7 +168,7 @@ impl Command {
                     continue;
                 }
                 self.scan_dir(et, &full, list.as_deref_mut());
-                if condition::end_requested() {
+                if self.end {
                     break;
                 }
                 continue;
@@ -191,11 +185,11 @@ impl Command {
                 continue;
             }
             self.do_file(et, &full);
-            if condition::end_requested() {
+            if self.end {
                 self.warn(cat!["End called - ", file, "\n"]);
                 break;
             }
-            if condition::take_end_dir() {
+            if std::mem::take(&mut self.end_dir) {
                 self.warn(cat!["EndDir called - ", full, "\n"]);
                 self.end_dirs.insert(full);
                 end_this_dir = true;
@@ -206,9 +200,7 @@ impl Command {
     }
 
     /// Is this file name valid UTF-8? Prints a warning if it isn't.
-    ///
-    /// @perl main::CheckUTF8
-    pub fn check_utf8(&mut self, file: &PStr, charset: &Sv) -> bool {
+    pub fn check_utf8(&mut self, file: &Str, charset: &Value) -> bool {
         let is_valid = is_utf8(file, false) >= 0;
         if !is_valid && charset.truthy() {
             self.warn(cat!["Invalid filename encoding for ", file, "\n"]);
@@ -218,12 +210,12 @@ impl Command {
         is_valid
     }
 
-    fn is_ignored_dir(&self, name: &PStr, full: &PStr) -> bool {
+    fn is_ignored_dir(&self, name: &Str, full: &Str) -> bool {
         self.ignore.contains(name) || (self.ignore.contains(&b"SYMLINKS"[..]) && path(full).is_symlink())
     }
 
     /// Is this a file that should be processed if it is found in a directory?
-    fn is_wanted_file(&self, file: &PStr) -> bool {
+    fn is_wanted_file(&self, file: &Str) -> bool {
         // apply rules from -ext options
         if self.filter_flag != 0 {
             match self.accept_file(file) {
@@ -241,8 +233,6 @@ impl Command {
     }
 
     /// Apply the rules from `-ext` options. (Only called if there are any.)
-    ///
-    /// @perl main::AcceptFile
     fn accept_file(&self, file: &[u8]) -> Accept {
         // /^.*\.(.+)$/ (so this is "b." for "a.b.")
         let period = file.split_last().and_then(|(_, start)| start.iter().rposition(|&b| b == b'.'));
@@ -256,8 +246,6 @@ impl Command {
     }
 
     /// Explain an argument that was copied from the documentation.
-    ///
-    /// @perl main::FileNotFound
     pub fn file_not_found(&self, file: &[u8]) {
         let kind = match file {
             b"DIR" => "directory",
@@ -268,9 +256,7 @@ impl Command {
     }
 
     /// Create the directory for a file if necessary. Returns true if one was created.
-    ///
-    /// @perl main::CreateDirectory
-    pub fn create_directory(&mut self, et: &mut ExifTool, file: &PStr) -> bool {
+    pub fn create_directory(&mut self, et: &mut ExifTool, file: &Str) -> bool {
         match et.create_directory(file) {
             Ok(false) => false,
             Ok(true) => {
@@ -289,9 +275,7 @@ impl Command {
 
     /// Open the text output file for a source file (or a tag in it), if there is one.
     /// `None` if it can't be opened.
-    ///
-    /// @perl main::OpenOutputFile
-    pub fn open_output_file(&mut self, et: &mut ExifTool, file: &PStr, extra: &TagParts) -> Option<TextFile> {
+    pub fn open_output_file(&mut self, et: &mut ExifTool, file: &Str, extra: &TagParts) -> Option<TextFile> {
         let Some(format) = self.text_out.format.clone() else {
             return Some(TextFile { out: OutFile::stdout(), name: None, append: false });
         };
@@ -330,9 +314,7 @@ impl Command {
     }
 
     /// Read a whole file. `None` if this failed, after a warning.
-    ///
-    /// @perl main::SlurpFile
-    pub fn slurp_file(&self, et: &mut ExifTool, file: &PStr) -> Option<PStr> {
+    pub fn slurp_file(&self, et: &mut ExifTool, file: &Str) -> Option<Str> {
         let mut data = Vec::new();
         match et.open(file, Mode::Read) {
             Err(_) => {
@@ -367,20 +349,20 @@ impl Command {
 
 /// Is there a file with this name that would be overwritten? (A named pipe doesn't count,
 /// since it must exist to write to it.)
-pub fn output_exists(file: &PStr) -> bool {
+pub fn output_exists(file: &Str) -> bool {
     let p = path(file);
     p.symlink_metadata().is_ok() && !Stat::of(&p).is_ok_and(|s| s.is_fifo())
 }
 
 /// Numbers that are the same for two names of the same file, and different for other files. `None` if the file
 /// doesn't exist, or if the system doesn't have such numbers.
-pub fn file_id(file: &PStr) -> Option<(i64, i64)> {
+pub fn file_id(file: &Str) -> Option<(i64, i64)> {
     Stat::of(&path(file)).ok().filter(|s| s.ino != 0).map(|s| (s.dev, s.ino))
 }
 
 /// Names of the files in a directory, in the order of the directory, without "." and "..".
 /// `None` if the directory can't be read.
-fn read_dir(dir: &PStr) -> Option<Vec<PStr>> {
+fn read_dir(dir: &Str) -> Option<Vec<Str>> {
     let entries = std::fs::read_dir(path(dir)).ok()?;
     Some(entries.map_while(Result::ok).map(|e| path_bytes(e.file_name().as_ref())).collect())
 }

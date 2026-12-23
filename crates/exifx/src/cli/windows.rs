@@ -3,12 +3,12 @@
 //! script for that system). This depends on `$^O`, so it can be tested on other systems with a
 //! configuration file that changes this variable.
 
-use crate::engine::files::path_bytes;
-use crate::perl::PStr;
 use crate::rx;
+use crate::engine::files::path_bytes;
+use crate::value::Str;
 
 /// The path of the program.
-pub fn program_path() -> PStr {
+pub fn program_path() -> Str {
     let own = if cfg!(windows) { std::env::current_exe().ok() } else { None };
     own.or_else(|| std::env::args_os().next().map(Into::into)).map(|p| path_bytes(&p)).unwrap_or_default()
 }
@@ -16,9 +16,7 @@ pub fn program_path() -> PStr {
 /// Options in the name of the program: many people rename it to "exiftool(-k).exe", so that the
 /// window stays open if files are dropped on its icon. They are separated by spaces, and may be
 /// quoted.
-///
-/// @perl main::ARGV (in windows_exiftool)
-pub fn args_in_name(program: &[u8]) -> Vec<PStr> {
+pub fn args_in_name(program: &[u8]) -> Vec<Str> {
     let found = rx!(r"\(([^\\/]+)\)(.exe|.pl)?$"; "i").captures(program);
     let Some(text) = found.as_ref().and_then(|m| m.get(1)) else { return Vec::new() };
     let is_space = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c);
@@ -45,15 +43,13 @@ pub fn args_in_name(program: &[u8]) -> Vec<PStr> {
         }
         arg.extend_from_slice(word);
         if quote.is_none() {
-            args.push(PStr::from(&arg));
+            args.push(Str::from(&arg));
         }
     }
 }
 
 /// The characters of a title that are shown. (ExifTool uses a command of the shell to set the title, and allows only
 /// characters that are safe there.)
-///
-/// @perl main::SetWindowTitle
 #[cfg(any(windows, test))]
 pub fn safe_title(title: &[u8]) -> Vec<u8> {
     title.iter().copied().filter(|b| b.is_ascii_alphanumeric() || br"-_ ()[]{}%.+/:;,=?*!@#$~'".contains(b)).collect()

@@ -7,16 +7,17 @@ use super::glob::find_file_windows;
 use super::names::{clean_filename, has_name_codes, has_tag_codes, has_wildcards, is_module_name};
 use super::print_format::requested_tags;
 use super::state::*;
+use crate::rx;
+use crate::engine::{convert, globals, table, ExifTool};
 use crate::engine::files::Mode;
+use crate::engine::modules::{self, require};
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::{convert, globals, table, ExifTool};
 use crate::formats::{import, mwg};
-use crate::perl::eval::{self, Vars};
-use crate::perl::glob::bsd_glob;
-use crate::perl::symtab::is_windows;
-use crate::perl::{catch_warnings, PStr, Sv};
-use crate::rx;
+use crate::sys::glob::bsd_glob;
+use crate::sys::system::is_windows;
+use crate::value::{Str, Value};
+use crate::warnings::catch_warnings;
 use crate::write::writer::{SetArg, SetOpts};
 use std::collections::VecDeque;
 
@@ -37,7 +38,7 @@ pub fn strip_dash(arg: &[u8]) -> Option<&[u8]> {
 
 /// `/^(-|\xe2\x88\x92)execute(\d+)?$/i`: the number of an -execute option (which may be
 /// missing), or `None` if this is something else.
-fn execute_id(arg: &[u8]) -> Option<Option<PStr>> {
+fn execute_id(arg: &[u8]) -> Option<Option<Str>> {
     let (id, rest) = split_digits(strip_prefix_nocase(strip_dash(arg)?, "execute")?);
     matches!(rest, b"" | b"\n").then(|| (!id.is_empty()).then(|| id.into()))
 }
@@ -75,7 +76,7 @@ pub struct Parser<'a> {
     pub et: &'a mut ExifTool,
     pub pass: i64,
     /// `@nextPass`: arguments deferred to the next pass.
-    next_pass: Vec<PStr>,
+    next_pass: Vec<Str>,
     /// `$badCmd`: ignore the remaining arguments of this command, because one was wrong.
     bad_command: bool,
     /// `$argsLeft`: number of arguments for other commands.
@@ -84,17 +85,17 @@ pub struct Parser<'a> {
     end_of_options: bool,
     tags_from: TagsFrom,
     /// `$setTagsFile`: file of the last -tagsFromFile option.
-    set_tags_file: Option<PStr>,
+    set_tags_file: Option<Str>,
     /// `$addGeotime`: argument to add for geotagging, or empty if not necessary.
-    add_geotime: Option<PStr>,
+    add_geotime: Option<Str>,
     /// `$useMWG`: load the MWG module.
     use_mwg: bool,
 }
 
 /// What the set-up must know about the arguments.
 pub struct Parsed {
-    pub set_tags_file: Option<PStr>,
-    pub add_geotime: Option<PStr>,
+    pub set_tags_file: Option<Str>,
+    pub add_geotime: Option<Str>,
     pub use_mwg: bool,
 }
 
@@ -198,7 +199,7 @@ impl<'a> Parser<'a> {
         // load the MWG module if it is used in any argument
         // (this doesn't cover the -p option because these tags are parsed in the second pass)
         // (this pattern has a range from "-" to "_", unlike the others)
-        let is_mwg = |t: &PStr| rx!(r"^([--_0-9A-Z]+:)*1?mwg:"; "i").is_match(t);
+        let is_mwg = |t: &Str| rx!(r"^([--_0-9A-Z]+:)*1?mwg:"; "i").is_match(t);
         self.use_mwg |= self.cmd.tags.iter().chain(&self.cmd.request_tags).any(is_mwg);
         if self.use_mwg {
             mwg::load();
@@ -208,20 +209,20 @@ impl<'a> Parser<'a> {
             if self.et.options.missing_tag_value.is_undef() {
                 self.et.set_option("MissingTagValue", "-");
             }
-            self.cmd.force_print = Some(self.et.options.missing_tag_value.to_pstr());
+            self.cmd.force_print = Some(self.et.options.missing_tag_value.to_str());
         }
         false
     }
 
     /// Process one argument.
-    fn argument(&mut self, arg: PStr) -> Step {
+    fn argument(&mut self, arg: Str) -> Step {
         if !self.end_of_options {
             if let Some(opt) = strip_dash(&arg) {
                 let opt = match opt.strip_prefix(FUNNY_DASH) {
                     Some(rest) => cat!["-", rest].into(), // translate double-dash too
                     None => arg.slice(arg.len() - opt.len()..),
                 };
-                self.cmd.topic.replace(Sv::from(&opt));
+                self.cmd.topic.replace(Value::from(&opt));
                 if opt == "-" {
                     self.defer(&["--"]);
                     self.end_of_options = true;
@@ -230,7 +231,7 @@ impl<'a> Parser<'a> {
                 return self.option(opt);
             }
         }
-        self.cmd.topic.replace(Sv::from(&arg));
+        self.cmd.topic.replace(Value::from(&arg));
         if self.pass == 0 {
             // defer to next pass so the filename charset is available
             self.next_pass.push(arg);
@@ -247,7 +248,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Names of the files that match a pattern.
-    fn find_files(&mut self, pattern: &PStr) -> Vec<PStr> {
+    fn find_files(&mut self, pattern: &Str) -> Vec<Str> {
         if !is_windows() {
             return bsd_glob(pattern);
         }
@@ -271,24 +272,24 @@ impl<'a> Parser<'a> {
     /// Process an argument again in the second pass. Returns true if this is the first pass.
     fn defer(&mut self, args: &[&str]) -> bool {
         if self.pass == 0 {
-            self.next_pass.extend(args.iter().map(|&a| PStr::from(a)));
+            self.next_pass.extend(args.iter().map(|&a| Str::from(a)));
         }
         self.pass == 0
     }
 
     /// The next argument, which belongs to the current option.
-    fn next_arg(&mut self) -> Option<PStr> {
+    fn next_arg(&mut self) -> Option<Str> {
         self.app.args.pop_front().filter(|a| a[..] != *MISSING)
     }
 
     /// Process an option with an argument again in the second pass.
-    fn defer_with_arg(&mut self, option: impl Into<PStr>, arg: Option<PStr>) {
+    fn defer_with_arg(&mut self, option: impl Into<Str>, arg: Option<Str>) {
         self.next_pass.push(option.into());
         self.next_pass.push(arg.unwrap_or_else(|| MISSING.into()));
     }
 
     /// The next argument, or an error if there is none.
-    fn required_arg(&mut self, error: impl AsRef<[u8]>) -> Step<PStr> {
+    fn required_arg(&mut self, error: impl AsRef<[u8]>) -> Step<Str> {
         match self.next_arg() {
             Some(a) => Ok(a),
             None => self.fail(error),
@@ -296,15 +297,15 @@ impl<'a> Parser<'a> {
     }
 
     /// The next argument, or an error if there is none or it is empty (or "0").
-    fn true_arg(&mut self, error: impl AsRef<[u8]>) -> Step<PStr> {
+    fn true_arg(&mut self, error: impl AsRef<[u8]>) -> Step<Str> {
         match self.next_arg() {
-            Some(a) if Sv::from(&a).truthy() => Ok(a),
+            Some(a) if Value::from(&a).truthy() => Ok(a),
             _ => self.fail(error),
         }
     }
 
     /// The next argument if it isn't an option.
-    fn optional_arg(&mut self) -> Option<PStr> {
+    fn optional_arg(&mut self) -> Option<Str> {
         next_arg_if(&mut self.app.args, |a| strip_dash(a).is_none())
     }
 
@@ -314,12 +315,12 @@ impl<'a> Parser<'a> {
         Err(Abort)
     }
 
-    fn set(&mut self, name: &str, val: impl Into<Sv>) {
+    fn set(&mut self, name: &str, val: impl Into<Value>) {
         self.et.set_option(name, val);
     }
 
     /// Process an option (without its dash), or a tag.
-    fn option(&mut self, arg: PStr) -> Step {
+    fn option(&mut self, arg: Str) -> Step {
         let text = without_line_break(&arg);
         // split into name, number, and everything else: "echo", "2", "" or "csv", "", "=file"
         let dash = usize::from(text.first() == Some(&b'-'));
@@ -383,7 +384,7 @@ impl<'a> Parser<'a> {
                     self.cmd.csv = Some(Database::Csv);
                 } else {
                     self.structured(Some(Json::Json), false);
-                    load_module("XMP"); // for FixUTF8()
+                    require("XMP"); // for FixUTF8()
                 }
             }
             ("csv" | "j" | "J" | "json", "", _)
@@ -409,7 +410,7 @@ impl<'a> Parser<'a> {
             ("e" | "-composite", "", b"") => self.set("Composite", 0),
             ("-e" | "composite", "", b"") => self.set("Composite", 1),
             ("E" | "escapehtml" | "eh", "", b"") => {
-                load_module("HTML");
+                require("HTML");
                 self.cmd.escape_html = true;
             }
             ("ec" | "escapec", "", b"") => self.cmd.escape_c = true,
@@ -457,7 +458,7 @@ impl<'a> Parser<'a> {
             }
             ("geotag", "", b"") => return self.geotag(),
             ("h" | "htmlformat", "", b"") => {
-                load_module("HTML");
+                require("HTML");
                 self.structured(None, false);
                 self.cmd.html = Html::Table;
                 self.cmd.escape_html = true;
@@ -483,7 +484,7 @@ impl<'a> Parser<'a> {
             ("lang", "", b"") => return self.language(),
             ("listitem", "", b"") => match self.next_arg().filter(|a| convert::is_int(a)) {
                 Some(item) => {
-                    let item = Sv::from(item);
+                    let item = Value::from(item);
                     self.cmd.list_item = Some(item.to_int());
                     self.set("ListItem", item);
                 }
@@ -501,7 +502,7 @@ impl<'a> Parser<'a> {
             ("overwrite_original", "", b"") => self.cmd.w.overwrite = Overwrite::Replace,
             ("overwrite_original_in_place", "", b"") => self.cmd.w.overwrite = Overwrite::InPlace,
             ("plot", "", b"") => {
-                load_module("Plot");
+                require("Plot");
                 self.cmd.plot = Some(Box::default());
             }
             ("p" | "printformat", "", b"" | b"-") => {
@@ -618,7 +619,7 @@ impl<'a> Parser<'a> {
     fn binary(&mut self, on: bool) {
         self.cmd.binary = if on { Binary::Raw } else { Binary::Off };
         self.cmd.no_binary = !on;
-        let val = if on { Sv::Int(1) } else { Sv::Undef };
+        let val = if on { Value::Int(1) } else { Value::Undef };
         self.set("Binary", val.clone());
         self.set("NoPDFList", val);
     }
@@ -651,13 +652,13 @@ impl<'a> Parser<'a> {
         match opt.as_ref().filter(|o| !o.is_empty()) {
             Some(opt) => {
                 let (name, val) = match opt.iter().position(|&b| b == b'=') {
-                    Some(i) => (&opt[..i], Sv::from(opt.slice(i + 1..))),
-                    None => (&opt[..], Sv::Int(1)),
+                    Some(i) => (&opt[..i], Value::from(opt.slice(i + 1..))),
+                    None => (&opt[..], Value::Int(1)),
                 };
                 // an empty string means an undefined value unless ^= is used
                 let (name, val) = match name.strip_suffix(b"^") {
                     Some(name) => (name, val),
-                    None if val.to_pstr().is_empty() => (name, Sv::Undef),
+                    None if val.to_str().is_empty() => (name, Value::Undef),
                     None => (name, val),
                 };
                 self.set(&String::from_utf8_lossy(name), val);
@@ -676,7 +677,7 @@ impl<'a> Parser<'a> {
     /// `-charset [[TYPE=]CHARSET]`
     fn charset(&mut self) {
         let arg = self.optional_arg();
-        let Some(charset) = arg.clone().filter(|c| Sv::from(c).truthy()) else {
+        let Some(charset) = arg.clone().filter(|c| Value::from(c).truthy()) else {
             if self.defer(&["-charset"]) {
                 self.next_pass.extend(arg);
             } else {
@@ -695,7 +696,7 @@ impl<'a> Parser<'a> {
                 catch_warnings(|| self.et.set_option("Charset", charset));
                 match globals::get_warning() {
                     Some(msg) => self.cmd.warn(msg),
-                    None => self.cmd.charset = Some(self.et.options.charset.to_pstr()),
+                    None => self.cmd.charset = Some(self.et.options.charset.to_str()),
                 }
                 return;
             }
@@ -712,7 +713,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `-csv=FILE` and `-json=FILE`
-    fn import(&mut self, arg: &PStr, db: Database, name: &[u8], rest: &[u8]) {
+    fn import(&mut self, arg: &Str, db: Database, name: &[u8], rest: &[u8]) {
         // must process on the second pass so -f and -charset options are available
         if self.pass == 0 {
             if !self.cmd.tags.is_empty() {
@@ -726,7 +727,7 @@ impl<'a> Parser<'a> {
             self.tags_from = TagsFrom::Database;
             return;
         }
-        let file: PStr = match rest.strip_prefix(b"+=") {
+        let file: Str = match rest.strip_prefix(b"+=") {
             Some(f) => {
                 self.cmd.w.db_add = 2;
                 f.into()
@@ -739,7 +740,7 @@ impl<'a> Parser<'a> {
         if self.cmd.verbose() != 0 {
             self.cmd.say(cat!["Reading ", db.name(), " file ", file, "\n"]);
         }
-        load_module("Import");
+        require("Import");
         let missing = self.cmd.force_print.clone();
         // (the standard input isn't always buffered here, so a file is a real file)
         let raf = if file == "-" { Ok(Raf::stdin_again()) } else { self.et.open_raf(&file) };
@@ -796,7 +797,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `-efile[NUM][!] FILE`
-    fn efile_option(&mut self, arg: &PStr, num: i64, erase: bool) -> Step {
+    fn efile_option(&mut self, arg: &Str, num: i64, erase: bool) -> Step {
         let file = self.required_arg(cat!["Expecting file name for -", arg, " option\n"])?;
         // (the last value is written "0x016" in the script)
         for (i, bits) in [0x01, 0x02, 0x04, 0x08, 0x16].into_iter().enumerate() {
@@ -818,7 +819,7 @@ impl<'a> Parser<'a> {
             self.defer_with_arg("-geotag", file);
             return Ok(());
         }
-        let Some(mut file) = file.filter(|f| Sv::from(f).truthy()) else {
+        let Some(mut file) = file.filter(|f| Value::from(f).truthy()) else {
             return self.fail("Expecting file name for -geotag option\n");
         };
         // allow wildcards in file name
@@ -858,11 +859,11 @@ impl<'a> Parser<'a> {
     fn language(&mut self) -> Step {
         let arg = self.optional_arg();
         self.cmd.lang = None;
-        match arg.clone().filter(|l| Sv::from(l).truthy()) {
+        match arg.clone().filter(|l| Value::from(l).truthy()) {
             Some(lang) => {
                 // make lower case and use underline as a separator (eg. 'en_ca')
                 let lang = lang.to_ascii_lowercase();
-                let lang: PStr = lang.iter().map(|&b| if b == b'-' { b'_' } else { b }).collect::<Vec<_>>().into();
+                let lang: Str = lang.iter().map(|&b| if b == b'-' { b'_' } else { b }).collect::<Vec<_>>().into();
                 self.cmd.lang = Some(lang.clone());
                 self.set("Lang", &lang);
                 if self.et.options.lang.str_eq(&lang) {
@@ -890,7 +891,7 @@ impl<'a> Parser<'a> {
         p.next = Some(0); // start showing progress at the first file
         match title.strip_prefix(b":") {
             Some(title) => {
-                let title: PStr = if title.is_empty() { "ExifTool %p%%".into() } else { title.into() };
+                let title: Str = if title.is_empty() { "ExifTool %p%%".into() } else { title.into() };
                 // the number of files is necessary for these codes
                 let needs_total = (0..title.len()).any(|i| {
                     title[i] == b'%' && split_digits(&title[i + 1..]).1.first().is_some_and(|c| b"bpr".contains(c))
@@ -910,13 +911,13 @@ impl<'a> Parser<'a> {
 
     /// `-require VERSION` (undocumented)
     fn require_version(&mut self) -> Step {
-        let version = self.next_arg().map_or(Sv::Undef, Sv::from);
+        let version = self.next_arg().map_or(Value::Undef, Value::from);
         let mut num = version.clone();
         if version.is_undef() || !convert::is_float(&mut num) {
             return self.fail("Expecting version number for -require option\n");
         }
-        if Sv::from(crate::engine::config::version()).to_num() < num.to_num() {
-            return self.fail(cat!["Requires ExifTool version ", num.to_pstr(), " or later\n"]);
+        if Value::from(crate::EXIFTOOL_VERSION).to_num() < num.to_num() {
+            return self.fail(cat!["Requires ExifTool version ", num.to_str(), " or later\n"]);
         }
         Ok(())
     }
@@ -976,27 +977,19 @@ impl<'a> Parser<'a> {
         let module = self.true_arg("Expecting module name for -use option\n")?;
         if module.eq_ignore_ascii_case(b"mwg") {
             self.use_mwg = true;
-            return Ok(());
-        }
-        if !is_module_name(&module) {
+        } else if !is_module_name(&module) {
             return self.fail(cat!["Invalid module name: ", module, "\n"]);
-        }
-        let et = &mut *self.et;
-        let names = [cat!["Image::ExifTool::", module], module.to_vec(), cat!["'", module, "'"]];
-        let mut load = |name: &Vec<u8>| {
-            let code = PStr::from(cat!["require ", name]);
-            let result = eval::compile_cached(&code).and_then(|p| eval::run(et, &p, &mut Vars::new()));
-            result.is_ok_and(|v| v.truthy())
-        };
-        if !catch_warnings(|| names.iter().any(&mut load)) {
+        } else if !modules::exists(&module) {
             return self.fail(cat!["Error using module ", module, "\n"]);
+        } else {
+            require(&module.to_text());
         }
         Ok(())
     }
 
     /// `-w EXT` and `-W FMT`
-    fn text_out(&mut self, arg: &PStr, per_tag: bool, flags: &[u8]) {
-        let format = self.next_arg().filter(|f| Sv::from(f).truthy());
+    fn text_out(&mut self, arg: &Str, per_tag: bool, flags: &[u8]) {
+        let format = self.next_arg().filter(|f| Value::from(f).truthy());
         if format.is_none() {
             self.cmd.warn(cat!["Expecting argument for -", arg, " option\n"]);
         }
@@ -1010,7 +1003,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `-x TAG`
-    fn exclude(&mut self, tag: PStr) {
+    fn exclude(&mut self, tag: Str) {
         match (self.tags_from, &self.set_tags_file) {
             (TagsFrom::None, _) => self.cmd.exclude.push(tag),
             (TagsFrom::File, Some(file)) => {
@@ -1021,7 +1014,7 @@ impl<'a> Parser<'a> {
     }
 
     /// A tag: to extract it, exclude it, assign a value to it, or copy it.
-    fn tag(&mut self, arg: PStr) {
+    fn tag(&mut self, arg: Str) {
         if let Some((val, from_file)) = split_assignment(&arg) {
             return self.assign(arg, val, from_file);
         }
@@ -1031,7 +1024,7 @@ impl<'a> Parser<'a> {
         if self.set_tags_file.is_none() && self.tags_from != TagsFrom::Database {
             redirect = arg.iter().copied().find(|b| b"<>".contains(b));
             if redirect.is_some() {
-                let file = PStr::from("@");
+                let file = Str::from("@");
                 self.cmd.add_set_tags_file(&file, SetOpts::default());
                 self.set_tags_file = Some(file);
                 self.tags_from = TagsFrom::File;
@@ -1059,7 +1052,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `-TAG=VALUE` and `-TAG<=FILE`
-    fn assign(&mut self, arg: PStr, val: PStr, from_file: bool) {
+    fn assign(&mut self, arg: Str, val: Str, from_file: bool) {
         let w = &mut self.cmd.w;
         if from_file && !val.is_empty() && (val == "@" || has_name_codes(&val)) {
             // save new values before a value that depends on the file
@@ -1075,14 +1068,14 @@ impl<'a> Parser<'a> {
             rx!(r"^([-_0-9A-Z]+:)*(geotag|geotime|geosync|geolocate)\b"; "i").captures(&arg)
         {
             if m[2].eq_ignore_ascii_case(b"geotime") {
-                self.add_geotime = Some(PStr::EMPTY);
+                self.add_geotime = Some(Str::EMPTY);
                 return;
             }
             // add geotag/geosync/geolocate commands first
             w.new_values.rotate_right(1);
             let wanted = self.add_geotime.as_ref().is_none_or(|t| !t.is_empty());
             if m[2].eq_ignore_ascii_case(b"geotag") && wanted && !val.is_empty() {
-                self.add_geotime = Some(cat![m.pstr(1), GEOTIME].into());
+                self.add_geotime = Some(cat![m.str(1), GEOTIME].into());
             }
         }
     }
@@ -1100,7 +1093,7 @@ impl<'a> Parser<'a> {
             rx!(r"^([-_0-9A-Z]+:)*geotime\b"; "i").is_match(arg)
         };
         if sets_time {
-            self.add_geotime = Some(PStr::EMPTY);
+            self.add_geotime = Some(Str::EMPTY);
         }
     }
 
@@ -1149,7 +1142,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `-list`, `-listw` and `-listx`, followed by an optional "-GROUP:All".
-    fn list_tags(&mut self, arg: &PStr, name: &str) -> Step {
+    fn list_tags(&mut self, arg: &Str, name: &str) -> Step {
         if self.pass == 0 {
             self.next_pass.push(cat!["-", arg].into());
         }
@@ -1158,7 +1151,7 @@ impl<'a> Parser<'a> {
             let a = a.strip_suffix(b"\n").unwrap_or(a);
             let i = a.iter().rposition(|&b| b == b':').filter(|&i| i > 0)?;
             let all = a[i + 1..].eq_ignore_ascii_case(b"all") || &a[i + 1..] == b"*";
-            all.then(|| PStr::from(&a[..i]))
+            all.then(|| Str::from(&a[..i]))
         });
         if group.is_some() {
             let next = self.next_arg();
@@ -1181,17 +1174,11 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Load a module where the script does. (The order of Composite tags depends on the modules that
-/// have been loaded.)
-pub fn load_module(name: &str) {
-    table::require(&format!("Image::ExifTool::{name}"));
-}
-
 /// Split "TAG=VALUE" or "TAG<=FILE". Returns the value or file name, and whether it is a file
 /// name. (The value isn't complete if it contains more than one "=".)
-fn split_assignment(arg: &PStr) -> Option<(PStr, bool)> {
+fn split_assignment(arg: &Str) -> Option<(Str, bool)> {
     let m = rx!(r"^[^<]+(<?)=(.*)"; "s").captures(arg)?;
-    Some((m.pstr(2), !m[1].is_empty()))
+    Some((m.str(2), !m[1].is_empty()))
 }
 
 /// Is this a value for the -F option?
@@ -1205,12 +1192,12 @@ fn is_tag_name(tag: &[u8]) -> bool {
 }
 
 /// Replace the word "all" by "*".
-pub fn all_to_star(tag: &PStr) -> PStr {
+pub fn all_to_star(tag: &Str) -> Str {
     rx!(r"\ball\b"; "i").replace_all(tag, |_| "*".into()).unwrap_or_else(|| tag.clone())
 }
 
 /// Replace each backslash with the character that follows it (`s/\\(.)/.../sg`).
-pub fn unescape(s: &[u8], f: impl Fn(u8) -> Vec<u8>) -> PStr {
+pub fn unescape(s: &[u8], f: impl Fn(u8) -> Vec<u8>) -> Str {
     let mut out = Vec::new();
     let mut i = 0;
     while i < s.len() {
@@ -1229,9 +1216,9 @@ pub fn unescape(s: &[u8], f: impl Fn(u8) -> Vec<u8>) -> PStr {
 }
 
 /// Regular expression to split a value at a list separator.
-fn split_pattern(sep: &[u8]) -> PStr {
+fn split_pattern(sep: &[u8]) -> Str {
     let quote = |b: &u8| if is_word(*b) { vec![*b] } else { vec![b'\\', *b] };
-    let quoted: PStr = sep.iter().flat_map(quote).collect::<Vec<u8>>().into();
+    let quoted: Str = sep.iter().flat_map(quote).collect::<Vec<u8>>().into();
     // a space in the string matches zero or more white space characters
     let pattern = rx!(r"(\\ )+").replace_all(&quoted, |_| r"\s*".into()).unwrap_or(quoted);
     // but a single space alone matches one or more white space characters
@@ -1239,12 +1226,12 @@ fn split_pattern(sep: &[u8]) -> PStr {
 }
 
 /// Double all "$" characters, which mark tag names in some arguments.
-pub fn quote_dollars(s: &[u8]) -> PStr {
+pub fn quote_dollars(s: &[u8]) -> Str {
     replace(s, b"$", b"$$").into()
 }
 
 /// Take the first argument if a condition is true.
-pub fn next_arg_if(args: &mut VecDeque<PStr>, condition: impl FnOnce(&PStr) -> bool) -> Option<PStr> {
+pub fn next_arg_if(args: &mut VecDeque<Str>, condition: impl FnOnce(&Str) -> bool) -> Option<Str> {
     if args.front().is_some_and(condition) { args.pop_front() } else { None }
 }
 

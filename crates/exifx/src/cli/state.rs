@@ -4,12 +4,12 @@
 
 use super::diff::OtherFile;
 use super::print_format::PrintFormat;
+use crate::engine::ExifTool;
 use crate::engine::extract::Source;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::ExifTool;
 use crate::formats::plot::Plot;
-use crate::perl::{Hv, PStr, Sv};
+use crate::value::{Hv, Str, Value};
 use crate::write::writer::{SetArg, SetOpts};
 use indexmap::{IndexMap, IndexSet};
 use std::cell::RefCell;
@@ -27,11 +27,11 @@ pub type Step<T = ()> = Result<T, Abort>;
 #[derive(Default)]
 pub struct App {
     /// `@ARGV`: arguments that haven't been processed yet.
-    pub args: VecDeque<PStr>,
+    pub args: VecDeque<Str>,
     /// `@commonArgs`: arguments after `-common_args`, which are added to every command.
-    pub common_args: Vec<PStr>,
+    pub common_args: Vec<Str>,
     /// `@moreArgs`: arguments to process when the `-stay_open` file is closed.
-    pub more_args: Vec<PStr>,
+    pub more_args: Vec<Str>,
     pub stay_open: StayOpen,
     /// `$helped`: something useful was done, so don't show the help text if there are no files.
     pub helped: bool,
@@ -49,7 +49,7 @@ pub struct StayOpen {
     /// `$stayOpen`
     pub state: StayOpenState,
     /// `$stayOpenFile`: name of the file.
-    pub name: PStr,
+    pub name: Str,
     /// `STAYOPEN`
     pub file: Option<File>,
     /// `$stayOpenBuff`: data that was read but not processed yet.
@@ -126,7 +126,7 @@ pub enum IdFormat {
 pub enum Writable {
     Any,
     /// Only files of this type, because it can't be created from others.
-    Type(PStr),
+    Type(Str),
 }
 
 /// What to do with "_original" files (`$deleteOrig`).
@@ -250,32 +250,32 @@ pub struct Progress {
     /// `$progStr`: text added to messages, or `None` if it isn't time for a message.
     pub text: Option<String>,
     /// `$windowTitle`: format of the window title.
-    pub title: Option<PStr>,
+    pub title: Option<Str>,
 }
 
 /// Text output files (`-w` and `-W`).
 #[derive(Default)]
 pub struct TextOut {
     /// `$textOut`: extension or name format.
-    pub format: Option<PStr>,
+    pub format: Option<Str>,
     /// `$textOut2`: name of the only output file, for formats that combine all files.
-    pub single: Option<PStr>,
+    pub single: Option<Str>,
     /// `$textOverwrite`: 1 to overwrite existing files, 2 to append to them, 3 to append
     /// only to files created by the same command.
     pub overwrite: i64,
     /// `$tagOut`: true for a file for each tag (`-W`), false to append all tags to one file.
     pub per_tag: Option<bool>,
     /// `%wext`: extensions to write (true) or not (false), "*" for all others.
-    pub ext: HashMap<PStr, bool>,
+    pub ext: HashMap<Str, bool>,
     /// `%created`, `%appended`
-    pub created: IndexSet<PStr>,
-    pub appended: IndexSet<PStr>,
+    pub created: IndexSet<Str>,
+    pub appended: IndexSet<Str>,
     /// `%outComma`: files that need a comma before the next entry.
-    pub comma: HashMap<PStr, bool>,
+    pub comma: HashMap<Str, bool>,
     /// `%outTrailer`: text to add at the end of each file.
-    pub trailer: IndexMap<PStr, PStr>,
+    pub trailer: IndexMap<Str, Str>,
     /// `%wroteHEAD`: files to which the header of the print format was written.
-    pub wrote_head: HashSet<PStr>,
+    pub wrote_head: HashSet<Str>,
 }
 
 /// An entry in the list of new values (`@newValues`).
@@ -284,16 +284,16 @@ pub enum NewValue {
     /// Save the values set so far.
     Save(i64),
     /// "TAG=VALUE"
-    Assign(PStr),
+    Assign(Str),
 }
 
 /// Values that depend on the file being written (`@dynamicFiles`).
 #[derive(Clone)]
 pub enum Dynamic {
     /// `-tagsFromFile FMT`
-    TagsFromFile(PStr),
+    TagsFromFile(Str),
     /// `-TAG<=FMT`
-    ValueFromFile { tag: PStr, format: PStr, opts: SetOpts },
+    ValueFromFile { tag: Str, format: Str, opts: SetOpts },
     /// `-csv=FILE`, `-json=FILE`
     Database,
 }
@@ -307,9 +307,9 @@ pub struct Writing {
     pub new_values: Vec<NewValue>,
     pub dynamic: Vec<Dynamic>,
     /// `%setTags`: tags to set from each source file.
-    pub set_tags: IndexMap<PStr, Vec<SetArg>>,
+    pub set_tags: IndexMap<Str, Vec<SetArg>>,
     /// `%setTagsList`: earlier lists for the same source file.
-    pub set_tags_list: HashMap<PStr, Vec<Vec<SetArg>>>,
+    pub set_tags_list: HashMap<Str, Vec<Vec<SetArg>>>,
     /// `$saveCount`: number of times that new values are (or will be) saved.
     pub save_count: i64,
     /// `$dbSaveCount`: save count of the last imported database.
@@ -319,25 +319,25 @@ pub struct Writing {
     /// `%database`: imported values by file name.
     pub database: Hv,
     /// `$outOpt`: output file or directory.
-    pub out: Option<PStr>,
+    pub out: Option<Str>,
     /// `$noCopy`: don't create the output file if nothing changed (`-o-`).
     pub no_copy: bool,
     pub overwrite: Overwrite,
     /// `$preserveTime`
     pub preserve_time: PreserveTime,
     /// `%preserveTime`: dates to set again at the end.
-    pub times: IndexMap<PStr, [Option<f64>; 3]>,
+    pub times: IndexMap<Str, [Option<f64>; 3]>,
     /// `$doSetFileName`: the name of the file may be changed.
     pub sets_file_name: bool,
     /// `%usedFileName`: names used by the TestName feature.
-    pub used_names: HashMap<PStr, bool>,
+    pub used_names: HashMap<Str, bool>,
 }
 
 impl Writing {
     /// Was an output file or directory specified? (An empty name and "0" are false in Perl, and
     /// only used when a file is written.)
     pub fn has_output(&self) -> bool {
-        self.out.as_ref().is_some_and(PStr::truthy)
+        self.out.as_ref().is_some_and(Str::truthy)
     }
 }
 
@@ -345,15 +345,15 @@ impl Writing {
 #[derive(Default)]
 pub struct Csv {
     /// `$csvDelim`
-    pub delim: PStr,
+    pub delim: Str,
     /// `@csvFiles`: files in the order they were read.
-    pub files: Vec<PStr>,
+    pub files: Vec<Str>,
     /// Values of each file by lower case tag name.
-    pub values: HashMap<PStr, HashMap<PStr, Option<PStr>>>,
+    pub values: HashMap<Str, HashMap<Str, Option<Str>>>,
     /// `@csvTags`: order of the tags if there is only one file.
-    pub order: Vec<PStr>,
+    pub order: Vec<Str>,
     /// `%csvTags`: names of all tags by lower case name (empty if not found in any file).
-    pub tags: HashMap<PStr, PStr>,
+    pub tags: HashMap<Str, Str>,
 }
 
 /// One command: its arguments, and everything that is remembered while it is carried out.
@@ -364,32 +364,35 @@ pub struct Command {
 
     // ---- what to read ------------------------------------------------------------
     /// `@files`
-    pub files: Vec<PStr>,
+    pub files: Vec<Str>,
     /// `$srcStdin`: one of the files is the standard input.
     pub src_stdin: bool,
     /// `@tags`: tags to extract, or to write from a database.
-    pub tags: Vec<PStr>,
+    pub tags: Vec<Str>,
     /// `@exclude`
-    pub exclude: Vec<PStr>,
+    pub exclude: Vec<Str>,
     /// `@csvExclude`: tags excluded from the import of a database.
-    pub db_exclude: Vec<PStr>,
+    pub db_exclude: Vec<Str>,
     /// `@requestTags`: tags used in `-if` and `-p` arguments.
-    pub request_tags: Vec<PStr>,
+    pub request_tags: Vec<Str>,
     /// `@condition`
-    pub conditions: Vec<PStr>,
+    pub conditions: Vec<Str>,
     /// `$_` when conditions are evaluated: the last argument, or undef for the files of a
     /// directory. Conditions can change it.
-    pub topic: RefCell<Sv>,
+    pub topic: RefCell<Value>,
+    /// A condition asked for stopping after this file, or for skipping the other files in this directory.
+    pub end: bool,
+    pub end_dir: bool,
     /// `$fastCondition`: level of `-fast` when evaluating conditions.
     pub fast_condition: Option<i64>,
     /// `$failCondition`: the condition is known to be false.
     pub fail_condition: bool,
     /// `@srcFmt`: names of source files.
-    pub src_formats: Vec<PStr>,
+    pub src_formats: Vec<Str>,
     /// `%altFile`: names of alternate files by group ("file1").
-    pub alt_files: BTreeMap<PStr, PStr>,
+    pub alt_files: BTreeMap<Str, Str>,
     /// `$diff`: name format of the file to compare with.
-    pub diff: Option<PStr>,
+    pub diff: Option<Str>,
     /// This file, after it was read.
     pub other_file: Option<Box<OtherFile>>,
     /// `$geoOnly`: only geolocation tags are wanted.
@@ -401,17 +404,17 @@ pub struct Command {
     /// `$doUnzip`: read files with extension .gz and .bz2.
     pub unzip: bool,
     /// `%filterExt`: extensions to accept or not.
-    pub filter_ext: HashMap<PStr, bool>,
+    pub filter_ext: HashMap<Str, bool>,
     /// `$filterFlag`: 1 deny extensions, 2 accept only some, 4 accept more.
     pub filter_flag: i64,
     /// `%ignore`: names of directories to ignore.
-    pub ignore: HashSet<PStr>,
+    pub ignore: HashSet<Str>,
     /// `$ignoreHidden`
     pub ignore_hidden: bool,
     pub scan_writable: Option<Writable>,
     pub originals: Option<Originals>,
     /// `@fileOrder`: tags to sort the files by.
-    pub file_order: Vec<PStr>,
+    pub file_order: Vec<Str>,
     /// `$fileOrderFast`
     pub file_order_fast: Option<i64>,
 
@@ -439,15 +442,15 @@ pub struct Command {
     pub all_group: Option<bool>,
     pub show_id: Option<IdFormat>,
     /// `$forcePrint`: value for missing tags.
-    pub force_print: Option<PStr>,
+    pub force_print: Option<Str>,
     /// `$escapeHTML`, `$escapeXML`, `$escapeC`
     pub escape_html: bool,
     pub escape_xml: bool,
     pub escape_c: bool,
     /// `$listSep`, `$binSep`, `$binTerm`: separators for list items, and terminator.
-    pub list_sep: PStr,
-    pub bin_sep: Option<PStr>,
-    pub bin_term: Option<PStr>,
+    pub list_sep: Str,
+    pub bin_sep: Option<Str>,
+    pub bin_term: Option<Str>,
     /// `$joinLists`: print a list as one string.
     pub join_lists: bool,
     /// `$listItem`: print only this item of lists.
@@ -457,11 +460,11 @@ pub struct Command {
     /// `$sortOpt`: `-sort`, or `--sort`.
     pub sort: Option<bool>,
     /// `$langOpt`
-    pub lang: Option<PStr>,
+    pub lang: Option<Str>,
     /// `$setCharset`: character set given with `-charset`, or "default".
-    pub charset: Option<PStr>,
+    pub charset: Option<Str>,
     /// `$altEnc`: character set of the output if it isn't UTF-8.
-    pub alt_charset: Option<PStr>,
+    pub alt_charset: Option<Str>,
     /// `$fixLen`: descriptions may have characters of more than one byte.
     pub count_columns: bool,
 
@@ -476,30 +479,30 @@ pub struct Command {
     pub no_output: bool,
     /// `$fileHeader`, `$fileTrailer`: printed before the first and after the last file.
     pub header: Vec<u8>,
-    pub trailer: PStr,
+    pub trailer: Str,
     /// `$comma`: the next entry needs a comma.
     pub comma: bool,
     /// `$sectHeader`, `$sectTrailer`: current section of the print format.
-    pub section: Option<PStr>,
-    pub section_trailer: PStr,
+    pub section: Option<Str>,
+    pub section_trailer: Str,
     pub text_out: TextOut,
     pub csv_out: Csv,
     pub progress: Progress,
     /// `@efile`: files for the names of files with errors (0), unchanged (1), that failed
     /// the condition (2), updated (3) and created (4).
-    pub efile: [Option<PStr>; 5],
+    pub efile: [Option<Str>; 5],
     /// `@echo3`, `@echo4`: text for standard output and standard error at the end.
-    pub echo_out: Vec<PStr>,
-    pub echo_err: Vec<PStr>,
+    pub echo_out: Vec<Str>,
+    pub echo_err: Vec<Str>,
     /// `$executeID`: number of the `-execute` option.
-    pub execute_id: Option<PStr>,
+    pub execute_id: Option<Str>,
     /// `$binaryStdout`: binary data is written to the standard output.
     pub binary_stdout: bool,
 
     // ---- writing -----------------------------------------------------------------
     pub w: Writing,
     /// `@delFiles`: originals to delete.
-    pub to_delete: Vec<PStr>,
+    pub to_delete: Vec<Str>,
 
     // ---- while processing files --------------------------------------------------
     /// `$multiFile`: more than one file is processed.
@@ -511,16 +514,16 @@ pub struct Command {
     /// `$filtered`: a file was rejected because of its extension.
     pub filtered: bool,
     /// `%endDir`: directories to skip because of `EndDir()`.
-    pub end_dirs: HashSet<PStr>,
+    pub end_dirs: HashSet<Str>,
     /// `$seqFileNum`, `$seqFileDir`: number of the file, and its number in the directory.
     pub seq_num: i64,
     pub seq_dir: i64,
     /// `%seqFileDir`
-    pub seq_dirs: HashMap<PStr, i64>,
+    pub seq_dirs: HashMap<Str, i64>,
     /// `%utf8FileName`: files whose names are known to be UTF-8.
-    pub utf8_names: HashSet<PStr>,
+    pub utf8_names: HashSet<Str>,
     /// `%warnedOnce`
-    pub warned: HashSet<PStr>,
+    pub warned: HashSet<Str>,
     /// `$rafStdin`: standard input, kept to read it again.
     pub stdin: Option<Raf>,
     /// `$purge`: remove generated tag definitions from memory after each file.
@@ -540,6 +543,8 @@ impl Default for Command {
             request_tags: Vec::new(),
             conditions: Vec::new(),
             topic: RefCell::default(),
+            end: false,
+            end_dir: false,
             fast_condition: None,
             fail_condition: false,
             src_formats: Vec::new(),
@@ -592,10 +597,10 @@ impl Default for Command {
             vout: OutFile::stdout(),
             no_output: false,
             header: Vec::new(),
-            trailer: PStr::EMPTY,
+            trailer: Str::EMPTY,
             comma: false,
             section: None,
-            section_trailer: PStr::EMPTY,
+            section_trailer: Str::EMPTY,
             text_out: TextOut::default(),
             csv_out: Csv { delim: ",".into(), ..Csv::default() },
             progress: Progress { incr: 1, text: Some(String::new()), ..Progress::default() },
@@ -647,9 +652,7 @@ impl Command {
 
     /// Source for reading a file. The standard input is buffered if it may have to be read
     /// more than once.
-    ///
-    /// @perl main::Infile
-    pub fn infile(&mut self, file: &PStr, buffer_stdin: bool) -> Source {
+    pub fn infile(&mut self, file: &Str, buffer_stdin: bool) -> Source {
         if *file == "-" && (buffer_stdin || self.stdin.is_some()) {
             if let Some(raf) = &self.stdin {
                 raf.seek(0, 0); // rewind
@@ -660,9 +663,7 @@ impl Command {
     }
 
     /// Convert a file name to the character set of the output.
-    ///
-    /// @perl main::MyConvertFileName
-    pub fn convert_file_name(&self, et: &mut ExifTool, file: &PStr) -> PStr {
+    pub fn convert_file_name(&self, et: &mut ExifTool, file: &Str) -> Str {
         if !self.utf8_names.contains(file) {
             return et.convert_file_name(file);
         }
