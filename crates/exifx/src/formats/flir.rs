@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `FLIR.pm`: images and videos of thermal cameras.
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::{byte_order, get16u, get32u, set_byte_order, toggle_byte_order, Order};
 use crate::engine::charset::{pack_utf8, recompose, TextOrder};
 use crate::engine::dirinfo::{DirInfo, Parms};
@@ -8,20 +10,16 @@ use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::{num, PStr, Sv};
-use crate::rx;
+use crate::value::{num, Str, Value};
 use crate::write::tiff::make_tiff_header;
 
 // ---- conversions -----------------------------------------------------------------------
 
 /// Get the type of a raw image from its data. The image itself, with a TIFF header if
 /// necessary, is stored in the member of the ExifTool object with the name of the tag.
-///
-/// @perl Image::ExifTool::FLIR::GetImageType
-fn get_image_type(et: &mut ExifTool, val: &Sv, tag: &str) -> Sv {
+pub fn get_image_type(et: &mut ExifTool, val: &Value, tag: &str) -> Value {
     let (width, height) = (et.get(format!("{tag}Width")), et.get(format!("{tag}Height")));
-    let mut data = val.to_pstr();
+    let mut data = val.to_str();
     let mut image_type = "DAT";
     // add TIFF header only if this looks like 16-bit raw data
     // (note: make_tiff_header currently works only for little-endian,
@@ -44,7 +42,7 @@ fn get_image_type(et: &mut ExifTool, val: &Sv, tag: &str) -> Sv {
 }
 
 /// `$w * $h`
-fn image_area(width: &Sv, height: &Sv) -> i64 {
+fn image_area(width: &Value, height: &Value) -> i64 {
     for (val, name) in [(height, "$h"), (width, "$w")] {
         if val.is_undef() {
             num::warn_undef_var(name, "multiplication (*)");
@@ -54,9 +52,7 @@ fn image_area(width: &Sv, height: &Sv) -> i64 {
 }
 
 /// Unescape a FLIR Unicode character: the text after a backslash.
-///
-/// @perl Image::ExifTool::FLIR::UnescapeFLIR
-fn unescape_flir(code: &[u8]) -> PStr {
+fn unescape_flir(code: &[u8]) -> Str {
     if code.len() != 4 {
         return code.into(); // escaped ASCII char (eg. '\\')
     }
@@ -66,9 +62,7 @@ fn unescape_flir(code: &[u8]) -> PStr {
 // ---- records --------------------------------------------------------------------------------
 
 /// Process a FLIR text info record.
-///
-/// @perl Image::ExifTool::FLIR::ProcessFLIRText
-fn process_flir_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_flir_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let len = dir.dir_len.unwrap_or(0);
     if len < 12 {
         return 0;
@@ -81,12 +75,12 @@ fn process_flir_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     // the parameter text contains an additional header entry...
     if tags == table("FLIR::ParamInfo") {
         if let Some(m) = rx!(r"# (Generated) at (.*?)[\n\r]").captures(&text) {
-            et.handle_tag(tags, m.pstr(1), m.pstr(2));
+            et.handle_tag(tags, m.str(1), m.str(2));
         }
     }
     for m in rx!(r#".(\d+).(label|value|param) (unicode|text) "(.*)""#).captures_iter(&text) {
-        let id: PStr = [&m.pstr(2).ucfirst()[..], &m[1]].concat().into();
-        let mut val = m.pstr(4);
+        let id: Str = [&m.str(2).ucfirst()[..], &m[1]].concat().into();
+        let mut val = m.str(4);
         if m[3] == *b"unicode" && val.contains(&b'\\') {
             // convert escaped Unicode characters (backslash followed by 4 hex digits)
             let escaped = rx!(r"\\([0-9a-fA-F]{4}|.)"; "s");
@@ -107,9 +101,7 @@ fn process_flir_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
 /// Process a FLIR measurement tool record.
 ///
 /// (code-driven decoding isn't pretty, but sometimes it is necessary)
-///
-/// @perl Image::ExifTool::FLIR::ProcessMeasInfo
-fn process_meas_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_meas_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     let start = dir.start();
     let end = start + dir.dir_len.unwrap_or(0);
@@ -137,7 +129,7 @@ fn process_meas_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         };
         et.verbose_dump(&data, opts);
         let coord_len = get16u(&data, pos + 4);
-        let id = |name: &str| PStr::from(format!("Meas{i}{name}"));
+        let id = |name: &str| Str::from(format!("Meas{i}{name}"));
         // generate tag table entries for this tool if necessary
         for name in ["Type", "Params", "Label"] {
             if tags.contains(id(name)) {
@@ -150,13 +142,13 @@ fn process_meas_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         }
         let at = |start: i64, size: i64| Parms { data_pos: dir.data_pos, ..Parms::at(&data, start, size) };
         // extract measurement tool type
-        et.handle_tag_with(tags, id("Type"), Sv::Undef, at(pos + 0x0a, 2));
+        et.handle_tag_with(tags, id("Type"), Value::Undef, at(pos + 0x0a, 2));
         let label = pos + 0x24 + coord_len;
         if label > end {
             break;
         }
         // extract measurement parameters
-        et.handle_tag_with(tags, id("Params"), Sv::Undef, at(pos + 0x24, coord_len));
+        et.handle_tag_with(tags, id("Params"), Value::Undef, at(pos + 0x24, coord_len));
         // extract label (sometimes-null-terminated Unicode)
         // FLIR Tools v2.0 for Mac doesn't properly null-terminate these strings,
         // so end the string at any funny character
@@ -203,8 +195,6 @@ fn find_byte_order(header: &[u8]) -> bool {
 /// - 0x28 - int16u\[7] spares
 /// - 0x34 - int32u\[2] reserved
 /// - 0x3c - int32u checksum
-///
-/// @perl Image::ExifTool::FLIR::ProcessFLIR
 pub fn process_flir(et: &mut ExifTool, dir: &mut DirInfo, tags: Option<Table>) -> i64 {
     let raf = dir.raf.clone().unwrap_or_else(|| Raf::from_data(dir.data()));
     let base = raf.tell();
@@ -252,16 +242,21 @@ pub fn process_flir(et: &mut ExifTool, dir: &mut DirInfo, tags: Option<Table>) -
     // extract information from subsequent frames in SEQ file if ExtractEmbedded is used
     if dir.raf.is_some() && et.options.extract_embedded.truthy() && !in_doc {
         loop {
-            et.doc_num = Sv::Int(et.doc_count + 1);
+            et.doc_num = Value::Int(et.doc_count + 1);
             let start = raf.tell();
             // (the document count will be incremented automatically if we extracted any tags)
             if process_flir(et, dir, Some(tags)) == 0 || raf.tell() <= start {
                 break; // (the original never ends if a damaged frame points to itself)
             }
         }
-        et.doc_num = Sv::Undef;
+        et.doc_num = Value::Undef;
     }
     i64::from(success)
+}
+
+/// The same for a sub-directory, with the tables for its records.
+pub fn process_flir_dir(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+    process_flir(et, dir, Some(tags).filter(|t| !t.is_none()))
 }
 
 /// Process the records of an FFF file at the offset `base`. Returns false if no more
@@ -277,7 +272,7 @@ pub fn process_flir(et: &mut ExifTool, dir: &mut DirInfo, tags: Option<Table>) -
 /// - 0x14 - int32u parent = 0 (?)
 /// - 0x18 - int32u object number = 0 (?)
 /// - 0x1c - int32u checksum: 0 for no checksum
-fn process_records(et: &mut ExifTool, raf: &Raf, base: i64, entries: &PStr, tags: Table) -> bool {
+fn process_records(et: &mut ExifTool, raf: &Raf, base: i64, entries: &Str, tags: Table) -> bool {
     let in_doc = et.doc_num.truthy();
     for i in 0..entries.len() as i64 / 0x20 {
         let entry = i * 0x20;
@@ -309,7 +304,7 @@ fn process_records(et: &mut ExifTool, raf: &Raf, base: i64, entries: &PStr, tags
         };
         if tags.contains(kind) {
             let p = Parms { base: Some(base), data_pos: Some(pos), ..Parms::at(&record, 0, len) };
-            et.handle_tag_with(tags, kind, Sv::Undef, p);
+            et.handle_tag_with(tags, kind, Value::Undef, p);
         } else if et.verbose() > 2 {
             et.verbose_dump(&record, DumpOpts { len: Some(len), data_pos: pos, ..DumpOpts::default() });
         }
@@ -318,8 +313,6 @@ fn process_records(et: &mut ExifTool, raf: &Raf, base: i64, entries: &PStr, tags
 }
 
 /// Process a FLIR public image format (FPF) file.
-///
-/// @perl Image::ExifTool::FLIR::ProcessFPF
 pub fn process_fpf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = &dir.raf else { return 0 };
     let Some(data) = raf.read_exact(892).filter(|d| d.starts_with(b"FPF Public Image Format\0")) else {
@@ -334,18 +327,6 @@ pub fn process_fpf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let mut d = DirInfo { data_pt: Some(data), parent: Some("FPF".into()), ..DirInfo::default() };
     et.process_directory(&mut d, table("FLIR::FPF"));
     1
-}
-
-crate::subs! { "Image::ExifTool::FLIR" =>
-    Val UnescapeFLIR = |_, a| unescape_flir(&a.first().map(Sv::to_pstr).unwrap_or_default()).into();
-    Val GetImageType = |et, a| match a {
-        [_, val, tag, ..] => get_image_type(et, val, &tag.to_text()),
-        _ => Sv::Undef,
-    };
-    Process ProcessFLIRText = process_flir_text;
-    Process ProcessMeasInfo = process_meas_info;
-    Process ProcessFLIR = |et, dir, tags| process_flir(et, dir, Some(tags).filter(|t| *t != Table::none()));
-    Process ProcessFPF = |et, dir, _| process_fpf(et, dir);
 }
 
 #[cfg(test)]
@@ -371,7 +352,7 @@ mod tests {
 .02.label text "x\\y""#;
         let text = [&[0; 12][..], text].concat();
         et.process_directory(&mut DirInfo::from_data(text), table("FLIR::TextInfo"));
-        let value = |tag: &str| et.value.get(tag.as_bytes()).map(Sv::to_text).unwrap_or_default();
+        let value = |tag: &str| et.value.get(tag.as_bytes()).map(Value::to_text).unwrap_or_default();
         assert_eq!(value("Label01"), "Gr\u{fc}\u{df}e \u{20ac} \u{41f}");
         assert_eq!(value("Label02"), r"x\\y");
         assert_eq!(value("Warning"), "Some character(s) could not be encoded in Latin");
@@ -387,7 +368,7 @@ mod tests {
         assert_eq!(et.str("PaintImage").len(), 0xcc + 4);
         assert_eq!(get_image_type(&mut et, &"abc".into(), "PaintImage").to_text(), "DAT");
         assert_eq!(et.str("PaintImage"), "abc");
-        let png = Sv::from(&b"\x89PNG\r\n\x1a\n1234"[..]);
+        let png = Value::from(&b"\x89PNG\r\n\x1a\n1234"[..]);
         assert_eq!(get_image_type(&mut et, &png, "PaintImage").to_text(), "PNG");
         set_byte_order("MM");
         assert_eq!(get_image_type(&mut et, &"abcd".into(), "PaintImage").to_text(), "DAT");
