@@ -17,10 +17,10 @@ mod names;
 mod options;
 mod output;
 
+use crate::strcat;
 use crate::engine::files::{path, path_bytes};
 use crate::engine::out::{from_text, OutFile};
-use crate::pcat;
-use crate::perl::PStr;
+use crate::value::Str;
 use options::{Database, Settings};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
@@ -50,7 +50,7 @@ const SUPPORTED_LANGUAGES: [&str; 18] = [
 
 /// The program ends early: with a message, or without one after the help.
 struct Stop {
-    message: PStr,
+    message: Str,
     status: i32,
 }
 
@@ -60,47 +60,47 @@ type Step<T = ()> = Result<T, Stop>;
 #[derive(Default)]
 struct Place {
     /// Its names in all languages
-    alternates: Vec<PStr>,
+    alternates: Vec<Str>,
     /// The best name for each language
-    names: FxHashMap<PStr, PStr>,
+    names: FxHashMap<Str, Str>,
 }
 
 /// A city in the database.
 struct City {
-    name: PStr,
-    country: PStr,
-    region: PStr,
-    subregion: PStr,
-    population: PStr,
-    time_zone: PStr,
-    feature: PStr,
+    name: Str,
+    country: Str,
+    region: Str,
+    subregion: Str,
+    population: Str,
+    time_zone: Str,
+    feature: Str,
     /// Other names, separated by commas
-    alternates: PStr,
+    alternates: Str,
 }
 
 /// The feature codes, by their index in the database.
 struct Features {
-    codes: Vec<PStr>,
-    index: FxHashMap<PStr, usize>,
-    names: FxHashMap<PStr, PStr>,
+    codes: Vec<Str>,
+    index: FxHashMap<Str, usize>,
+    names: FxHashMap<Str, Str>,
     /// Names in other languages
-    translated: FxHashMap<PStr, BTreeMap<PStr, PStr>>,
+    translated: FxHashMap<Str, BTreeMap<Str, Str>>,
 }
 
 /// Position of the codes of countries, regions and subregions in the database.
 #[derive(Default)]
 struct Order {
-    countries: FxHashMap<PStr, usize>,
-    regions: FxHashMap<PStr, usize>,
-    subregions: FxHashMap<PStr, usize>,
+    countries: FxHashMap<Str, usize>,
+    regions: FxHashMap<Str, usize>,
+    subregions: FxHashMap<Str, usize>,
 }
 
 /// The codes of countries, regions and subregions with cities in the database.
 #[derive(Default)]
 struct Used {
-    countries: FxHashSet<PStr>,
-    regions: FxHashSet<PStr>,
-    subregions: FxHashSet<PStr>,
+    countries: FxHashSet<Str>,
+    regions: FxHashSet<Str>,
+    subregions: FxHashSet<Str>,
 }
 
 /// Kind of a place.
@@ -116,19 +116,19 @@ enum Kind {
 type FlagCounts = BTreeMap<u8, usize>;
 
 /// Translations by language and name. Each has the codes of the place, a comma, and the name in this language.
-type Translations = BTreeMap<&'static str, BTreeMap<PStr, Vec<PStr>>>;
+type Translations = BTreeMap<&'static str, BTreeMap<Str, Vec<Str>>>;
 
 /// Everything that is read from the input files.
 struct Builder {
     settings: Settings,
     /// Directory of the input files
-    dir: PStr,
-    out_dir: PStr,
+    dir: Str,
+    out_dir: Str,
     features: Features,
     /// Places by their number in the database of geonames.org
-    places: FxHashMap<PStr, Place>,
+    places: FxHashMap<Str, Place>,
     /// Flags of the names of each place
-    flags: FxHashMap<PStr, u8>,
+    flags: FxHashMap<Str, u8>,
     used: Used,
     order: Order,
     /// Cities by their coordinates
@@ -136,7 +136,7 @@ struct Builder {
     translations: Translations,
     /// By [`Kind`]
     flag_counts: [FlagCounts; 4],
-    time_zones: Vec<PStr>,
+    time_zones: Vec<Str>,
     /// The percentage that was printed last. (It stays the same at the end of a file.)
     percent: i64,
     out: Option<BufWriter<File>>,
@@ -169,7 +169,7 @@ impl Errors {
     }
 
     /// End the program with a message (`die`).
-    fn die<T>(self, message: impl Into<PStr>) -> Step<T> {
+    fn die<T>(self, message: impl Into<Str>) -> Step<T> {
         let status = if self.0 == 0 { 255 } else { self.0 };
         Err(Stop { message: message.into(), status })
     }
@@ -209,7 +209,7 @@ pub fn main() -> i32 {
 }
 
 /// Run the program with these arguments. `program` is its path. Returns the exit status.
-pub fn run(args: Vec<PStr>, program: &PStr) -> i32 {
+pub fn run(args: Vec<Str>, program: &Str) -> i32 {
     OutFile::buffer_stdout();
     let result = build(args, program);
     OutFile::stdout().flush();
@@ -222,7 +222,7 @@ pub fn run(args: Vec<PStr>, program: &PStr) -> i32 {
     }
 }
 
-fn build(args: Vec<PStr>, program: &PStr) -> Step {
+fn build(args: Vec<Str>, program: &Str) -> Step {
     let mut b = Builder::new(args, program)?;
     b.read_databases()?;
     b.read_feature_names();
@@ -235,7 +235,7 @@ fn build(args: Vec<PStr>, program: &PStr) -> Step {
 }
 
 impl Builder {
-    fn new(args: Vec<PStr>, program: &PStr) -> Step<Builder> {
+    fn new(args: Vec<Str>, program: &Str) -> Step<Builder> {
         let mut errors = Errors::default();
         let mut settings = Settings::parse(args, program, &mut errors)?;
         let first = settings.databases.first().map(|d| d.file.clone()).unwrap_or_default();
@@ -248,14 +248,14 @@ impl Builder {
             settings.print();
         }
         settings.use_region_codes();
-        let out_dir = settings.out_dir.clone().unwrap_or_else(|| pcat![dir, "/", OUT_DIRECTORY]);
+        let out_dir = settings.out_dir.clone().unwrap_or_else(|| strcat![dir, "/", OUT_DIRECTORY]);
         if !errors.is_directory(&out_dir) && errors.note(std::fs::create_dir(path(&out_dir))).is_none() {
-            return errors.die(pcat!["Error creating output directory '", out_dir, "'\n"]);
+            return errors.die(strcat!["Error creating output directory '", out_dir, "'\n"]);
         }
         for name in [COUNTRY_FILE, REGION_FILE, SUBREGION_FILE] {
-            let file = pcat![dir, "/", name];
+            let file = strcat![dir, "/", name];
             if !errors.exists(&file) {
-                return errors.die(pcat!["Missing input file ", file, "\n"]);
+                return errors.die(strcat!["Missing input file ", file, "\n"]);
             }
         }
         Ok(Builder {
@@ -284,19 +284,19 @@ impl Builder {
 
     /// Open a file in the directory of the input files.
     fn open(&mut self, name: &str) -> Option<Lines> {
-        self.errors.open(&pcat![self.dir, "/", name])
+        self.errors.open(&strcat![self.dir, "/", name])
     }
 
     /// Open a file that has to exist, and say so.
     fn open_needed(&mut self, name: &str) -> Step<Lines> {
         let Some(lines) = self.open(name) else {
-            return self.errors.die(pcat!["Error opening ", self.dir, "/", name, "\n"]);
+            return self.errors.die(strcat!["Error opening ", self.dir, "/", name, "\n"]);
         };
         Ok(lines)
     }
 
     /// Collect the translations of the name of a place, and count the flags of its names.
-    fn add_place(&mut self, kind: Kind, id: &PStr, name: &PStr, code: &[u8]) {
+    fn add_place(&mut self, kind: Kind, id: &Str, name: &Str, code: &[u8]) {
         let Some(place) = self.places.get(id) else { return };
         if let Some(flags) = self.flags.get(id) {
             *self.flag_counts[kind as usize].entry(*flags).or_default() += 1;
@@ -326,7 +326,7 @@ fn warn(text: impl AsRef<[u8]>) {
 }
 
 /// Remove all commas, which separate the names in the database.
-fn without_commas(name: &[u8]) -> PStr {
+fn without_commas(name: &[u8]) -> Str {
     name.iter().copied().filter(|b| *b != b',').collect::<Vec<u8>>().into()
 }
 
@@ -347,7 +347,7 @@ impl Lines {
     }
 
     /// Read a line, with the line feed at its end.
-    fn read(&mut self) -> Option<PStr> {
+    fn read(&mut self) -> Option<Str> {
         self.line.clear();
         let n = self.file.read_until(b'\n', &mut self.line).ok().filter(|n| *n > 0)?;
         self.position += n as u64;
@@ -356,11 +356,11 @@ impl Lines {
 }
 
 /// The columns of a line, which are separated by tabs. The last one has the line feed.
-struct Items(Vec<PStr>);
+struct Items(Vec<Str>);
 
 impl Items {
     /// `split /\t/`: empty columns at the end are removed.
-    fn new(line: &PStr) -> Items {
+    fn new(line: &Str) -> Items {
         let mut start = 0;
         let mut items = Vec::new();
         for i in memchr::memchr_iter(b'\t', line).chain([line.len()]) {
@@ -374,12 +374,12 @@ impl Items {
     }
 
     /// The columns of a line without the line feed.
-    fn chomped(line: &PStr) -> Items {
-        Items::new(&line.strip_suffix(b"\n").map_or_else(|| line.clone(), PStr::from))
+    fn chomped(line: &Str) -> Items {
+        Items::new(&line.strip_suffix(b"\n").map_or_else(|| line.clone(), Str::from))
     }
 
     /// A column, or an empty string if there is none.
-    fn get(&self, i: usize) -> PStr {
+    fn get(&self, i: usize) -> Str {
         self.0.get(i).cloned().unwrap_or_default()
     }
 

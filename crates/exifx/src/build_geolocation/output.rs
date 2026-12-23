@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Writes the database.
 
-use super::names::{region_code, subregion_code};
 use super::*;
-use crate::perl::{num, time};
+use super::names::{region_code, subregion_code};
+use crate::sys::time;
+use crate::value::num;
 use std::io::Write;
 
 /// Names of the places in the database by their code.
 #[derive(Default)]
 pub(super) struct Names {
     /// Codes of the countries by their name
-    pub countries: FxHashMap<PStr, PStr>,
-    pub regions: FxHashMap<PStr, PStr>,
-    pub subregions: FxHashMap<PStr, PStr>,
+    pub countries: FxHashMap<Str, Str>,
+    pub regions: FxHashMap<Str, Str>,
+    pub subregions: FxHashMap<Str, Str>,
 }
 
 /// A file that is written. An error isn't reported before the end.
@@ -45,7 +46,7 @@ impl Output {
         let result = self.error.take().map_or_else(|| self.file.flush(), Err);
         match errors.note(result) {
             Some(()) => Ok(self.size),
-            None => errors.die(pcat!["Error writing ", name, "\n"]),
+            None => errors.die(strcat!["Error writing ", name, "\n"]),
         }
     }
 }
@@ -53,14 +54,14 @@ impl Output {
 /// The time zones in the order of their index in the database.
 #[derive(Default)]
 struct TimeZones {
-    names: Vec<PStr>,
-    index: FxHashMap<PStr, usize>,
+    names: Vec<Str>,
+    index: FxHashMap<Str, usize>,
 }
 
 impl TimeZones {
     /// The index of a time zone, which is added if it is new. As in ExifTool the first one is added twice,
     /// because its index is 0.
-    fn index(&mut self, name: &PStr) -> usize {
+    fn index(&mut self, name: &Str) -> usize {
         if let Some(i) = self.index.get(name).copied().filter(|i| *i != 0) {
             return i;
         }
@@ -77,16 +78,16 @@ impl Builder {
         let version = self.settings.version.clone();
         let with_names = !self.settings.no_languages;
         let also = if with_names { format!(" and {OUT_NAMES}") } else { String::new() };
-        say(pcat!["Writing ", self.out_dir, "/", OUT_FILE, " (version ", version, ")", also, "...\n"]);
+        say(strcat!["Writing ", self.out_dir, "/", OUT_FILE, " (version ", version, ")", also, "...\n"]);
         let Some(mut out) = self.out.take().map(Output::new) else { return Ok(()) };
         let t = time::localtime(time::now() as i64);
         let date = format!("{:04}-{:02}-{:02}", t.year + 1900, t.mon + 1, t.mday);
         let min = self.settings.databases.first().map(Database::min_population).unwrap_or_default();
-        out.write(pcat!["Geolocation", version, "\t", self.cities.len().to_string(), "\n"]);
+        out.write(strcat!["Geolocation", version, "\t", self.cities.len().to_string(), "\n"]);
         let license = "or greater from geonames.org with a Creative Commons license\n";
-        out.write(pcat!["# ", date, " Cities with population ", min, " ", license]);
+        out.write(strcat!["# ", date, " Cities with population ", min, " ", license]);
 
-        let names_file = pcat![self.out_dir, "/", OUT_NAMES];
+        let names_file = strcat![self.out_dir, "/", OUT_NAMES];
         let mut other = None;
         if with_names {
             other = self.errors.create(&names_file).map(Output::new);
@@ -99,7 +100,7 @@ impl Builder {
             None => 0,
         };
         let names = self.write_places(&mut out)?;
-        let size = out.close(&pcat![self.out_dir, "/", OUT_FILE], &mut self.errors)?;
+        let size = out.close(&strcat![self.out_dir, "/", OUT_FILE], &mut self.errors)?;
         let languages_size = self.write_languages(&names)?;
         self.print_sizes(size, names_size, languages_size);
         Ok(())
@@ -108,10 +109,10 @@ impl Builder {
     /// Write the cities, sorted by their coordinates, and their other names. Then print the features.
     fn write_cities(&mut self, out: &mut Output, mut other: Option<&mut Output>) -> Step {
         let mut zones = TimeZones::default();
-        let mut features: BTreeMap<PStr, usize> = BTreeMap::new();
+        let mut features: BTreeMap<Str, usize> = BTreeMap::new();
         for (coordinates, city) in &self.cities {
             let Some(&country) = self.order.countries.get(&city.country) else {
-                warn(pcat!["Unknown country code ", city.country, "\n"]);
+                warn(strcat!["Unknown country code ", city.country, "\n"]);
                 continue;
             };
             let zone = zones.index(&city.time_zone);
@@ -134,7 +135,7 @@ impl Builder {
             say("Features kept:\n");
             for (code, count) in features {
                 let index = self.features.index(&code).unwrap_or(0);
-                say(pcat![format!("{count:6} ({index:2}) "), code, "\n"]);
+                say(strcat![format!("{count:6} ({index:2}) "), code, "\n"]);
             }
         }
         self.time_zones = zones.names;
@@ -143,9 +144,9 @@ impl Builder {
 
     /// The numbers for a city that follow its coordinates (see [`crate::formats::geolocation`]).
     fn city_codes(&self, city: &City, country: usize, zone: usize) -> [u8; 8] {
-        let index = |order: &FxHashMap<PStr, usize>, code: PStr| order.get(&code).copied().unwrap_or(0) as u32;
-        let region = pcat![city.country, city.region];
-        let mut subregion = index(&self.order.subregions, pcat![region, ".", city.subregion]) as u16;
+        let index = |order: &FxHashMap<Str, usize>, code: Str| order.get(&code).copied().unwrap_or(0) as u32;
+        let region = strcat![city.country, city.region];
+        let mut subregion = index(&self.order.subregions, strcat![region, ".", city.subregion]) as u16;
         let region = index(&self.order.regions, region);
         let mut feature = self.features.index(&city.feature).unwrap_or(0) as u8;
         // store high bit of time zone index
@@ -173,7 +174,7 @@ impl Builder {
             }
             names.countries.insert(name.clone(), code.clone());
             let name = without_commas(&name);
-            out.write(pcat![code, name, "\n"]);
+            out.write(strcat![code, name, "\n"]);
             self.add_place(Kind::Country, &items.get(16), &name, b"");
         }
         out.end_section(2);
@@ -188,7 +189,7 @@ impl Builder {
             }
             names.regions.insert(code.clone(), items.get(1));
             let name = without_commas(&items.get(1));
-            out.write(pcat![name, "\n"]);
+            out.write(strcat![name, "\n"]);
             self.add_place(Kind::Region, &items.get(3), &name, &code[..2.min(code.len())]);
         }
         out.end_section(3);
@@ -203,14 +204,14 @@ impl Builder {
             }
             names.subregions.insert(code.clone(), items.get(1));
             let name = without_commas(&items.get(1));
-            out.write(pcat![name, "\n"]);
+            out.write(strcat![name, "\n"]);
             let region = code.split(|b| *b == b'.').next().unwrap_or_default();
             self.add_place(Kind::Subregion, &items.get(3), &name, region);
         }
         out.end_section(4);
 
         for zone in &self.time_zones {
-            out.write(pcat![zone, "\n"]);
+            out.write(strcat![zone, "\n"]);
         }
         out.end_section(5);
 
@@ -218,7 +219,7 @@ impl Builder {
         for code in &self.features.codes {
             out.write(code);
             if let Some(name) = self.features.names.get(code).filter(|n| n.truthy()) {
-                out.write(pcat![" ", name]);
+                out.write(strcat![" ", name]);
             }
             out.write("\n");
         }
@@ -244,7 +245,7 @@ impl Builder {
 }
 
 /// The population in the format of the database: its first two digits and the exponent, in bits 12 to 23.
-fn population_code(population: &PStr) -> u32 {
+fn population_code(population: &Str) -> u32 {
     let mut val = num::parse_num(population);
     // (5 is rounded to an even digit, so 34500 would become "3.4e+04")
     let is_multiple = || num::rem(&val, &10.into()).is_some_and(|r| !r.truthy());

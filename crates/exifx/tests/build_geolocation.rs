@@ -2,6 +2,7 @@
 //! Runs `build_geolocation` with the small input files in `tests/geonames`. The expected files were written
 //! by the program of ExifTool, with another date.
 
+use md5::{Digest, Md5};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -40,22 +41,18 @@ fn same_files_as_exiftool() {
 
     assert_eq!(without_date(std::fs::read(out_dir.join("Geolocation.dat")).unwrap()), expected("Geolocation.dat"));
     assert_eq!(std::fs::read(out_dir.join("AltNames.dat")).unwrap(), expected("AltNames.dat"));
-    let languages = |dir: &Path| {
-        let files = std::fs::read_dir(dir.join("GeoLang")).unwrap();
-        let mut names: Vec<_> = files.map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
-        names.sort();
-        names
+    // (for the files with translations there are only checksums)
+    let mut files: Vec<_> = std::fs::read_dir(out_dir.join("GeoLang")).unwrap().map(|f| f.unwrap().path()).collect();
+    files.sort();
+    let line = |file: &PathBuf| {
+        let checksum = Md5::digest(text(&std::fs::read(file).unwrap()));
+        format!("{} {checksum:x}\n", file.file_name().unwrap().to_string_lossy())
     };
-    let names = languages(&out_dir);
-    assert_eq!(names, languages(&directory().join("expected")));
-    for name in names {
-        let name = format!("GeoLang/{name}");
-        assert_eq!(text(&std::fs::read(out_dir.join(&name)).unwrap()), text(&expected(&name)), "{name}");
-    }
+    assert_eq!(files.iter().map(line).collect::<String>(), text(&expected("translations.txt")));
 
     // the database can be used
     let geo_dir = format!("geodir={out}");
-    let args = ["-config", "", "-api", &geo_dir, "-listgeo", "-sort", "-lang", "fr"];
+    let args = ["-api", &geo_dir, "-listgeo", "-sort", "-lang", "fr"];
     let list = run(env!("CARGO_BIN_EXE_exifx"), &args);
     assert_eq!(text(&list.stdout), text(&expected("list-fr.txt")));
     let _ = std::fs::remove_dir_all(&out_dir);

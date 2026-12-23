@@ -2,8 +2,9 @@
 //! The arguments of `build_geolocation`.
 
 use super::*;
-use crate::perl::{num, Regex, Sv};
 use crate::rx;
+use crate::regex::Regex;
+use crate::value::{num, Value};
 
 /// Name of the default database.
 const DATABASE: &str = "allCountries.txt";
@@ -24,14 +25,14 @@ const LANGUAGES: [&str; 20] = [
 const ANY: &str = "??";
 
 /// Feature codes by country or region.
-type Codes = FxHashMap<PStr, FxHashSet<PStr>>;
+type Codes = FxHashMap<Str, FxHashSet<Str>>;
 
 /// What is read from a database: the options that come before its name.
 #[derive(Clone, Default)]
 struct Filters {
-    min_population: Option<PStr>,
+    min_population: Option<Str>,
     /// Minimum population by country or region
-    populations: Option<FxHashMap<PStr, PStr>>,
+    populations: Option<FxHashMap<Str, Str>>,
     /// Features that are kept regardless of the population
     keep: Option<Codes>,
     /// Features that are kept if the city is large enough
@@ -40,9 +41,9 @@ struct Filters {
 
 /// A database that is read.
 pub(super) struct Database {
-    pub file: PStr,
+    pub file: Str,
     /// The lines of cities that are used
-    pub kept: Vec<PStr>,
+    pub kept: Vec<Str>,
     filters: Filters,
 }
 
@@ -50,19 +51,19 @@ pub(super) struct Database {
 enum Region {
     /// It wasn't found yet. (This is also stored for its country.)
     Wanted,
-    Found { code: PStr, name: PStr },
+    Found { code: Str, name: Str },
 }
 
 /// The settings from the arguments.
 pub(super) struct Settings {
     pub databases: Vec<Database>,
-    pub out_dir: Option<PStr>,
-    pub version: PStr,
+    pub out_dir: Option<Str>,
+    pub version: Str,
     pub verbose: bool,
-    pub languages: Vec<PStr>,
+    pub languages: Vec<Str>,
     /// Don't write files for other languages
     pub no_languages: bool,
-    regions: FxHashMap<PStr, Region>,
+    regions: FxHashMap<Str, Region>,
 }
 
 impl Filters {
@@ -81,12 +82,12 @@ impl Filters {
 }
 
 impl Database {
-    fn new(file: PStr, filters: Filters) -> Database {
+    fn new(file: Str, filters: Filters) -> Database {
         Database { file, kept: Vec::new(), filters }
     }
 
     /// The minimum population for all countries that have none of their own.
-    pub fn min_population(&self) -> PStr {
+    pub fn min_population(&self) -> Str {
         self.filters.min_population.clone().unwrap_or_else(|| MIN_POPULATION.into())
     }
 
@@ -103,12 +104,12 @@ impl Database {
     ///
     /// The codes of regions have a dot in the options ("CA.08"), but here they are compared without it
     /// ("CA08"). So options for regions have no effect, as in ExifTool.
-    pub fn wants(&self, country: &PStr, region: &PStr, code: &PStr, population: &PStr) -> bool {
-        let region = pcat![country, region];
+    pub fn wants(&self, country: &Str, region: &Str, code: &Str, population: &Str) -> bool {
+        let region = strcat![country, region];
         let populations = self.filters.populations.as_ref();
         let min = populations.and_then(|p| p.get(&region).or_else(|| p.get(country))).cloned();
         let min = min.unwrap_or_else(|| self.min_population());
-        let is_small = num::cmp(&Sv::Str(population.clone()), &Sv::Str(min)).is_some_and(|o| o.is_lt());
+        let is_small = num::cmp(&Value::Str(population.clone()), &Value::Str(min)).is_some_and(|o| o.is_lt());
         // keep regardless of population
         let codes = if is_small { &self.filters.keep } else { &self.filters.keep_populated };
         let Some(codes) = codes else { return false };
@@ -117,43 +118,43 @@ impl Database {
     }
 
     /// Print the settings.
-    fn print(&self, regions: &FxHashMap<PStr, Region>) {
-        fn sorted<T>(map: Option<&FxHashMap<PStr, T>>) -> Vec<(&PStr, &T)> {
+    fn print(&self, regions: &FxHashMap<Str, Region>) {
+        fn sorted<T>(map: Option<&FxHashMap<Str, T>>) -> Vec<(&Str, &T)> {
             let mut list: Vec<_> = map.into_iter().flatten().collect();
             list.sort_by(|a, b| b.0.cmp(a.0));
             list
         }
-        let name = |key: &PStr| match regions.get(key) {
+        let name = |key: &Str| match regions.get(key) {
             Some(Region::Found { name, .. }) => name.clone(),
             _ => key.clone(),
         };
-        let list = |codes: &FxHashSet<PStr>| {
+        let list = |codes: &FxHashSet<Str>| {
             let mut codes: Vec<_> = codes.iter().cloned().collect();
             codes.sort();
             codes.join(&b',')
         };
-        say(pcat!["Parameters for reading ", self.file, ":\n"]);
+        say(strcat!["Parameters for reading ", self.file, ":\n"]);
         say("  Minimum populations (??=any country):\n");
-        say(pcat!["    ??=", self.min_population(), "\n"]);
+        say(strcat!["    ??=", self.min_population(), "\n"]);
         for (key, population) in sorted(self.filters.populations.as_ref()) {
-            say(pcat!["    ", name(key), "=", population, "\n"]);
+            say(strcat!["    ", name(key), "=", population, "\n"]);
         }
         say("  Features to keep regardless of population:\n");
         for (key, codes) in sorted(self.filters.keep.as_ref()) {
-            say(pcat!["    ", name(key), "=", list(codes), "\n"]);
+            say(strcat!["    ", name(key), "=", list(codes), "\n"]);
         }
         say("  Features to keep for population >= minimum:\n");
         for (key, codes) in sorted(self.filters.keep_populated.as_ref()) {
             // (ExifTool doesn't show the name of the region here)
-            say(pcat!["    ", key, "=", list(codes), "\n"]);
+            say(strcat!["    ", key, "=", list(codes), "\n"]);
         }
     }
 
     /// Replace regions by their codes.
-    fn use_region_codes(&mut self, regions: &FxHashMap<PStr, Region>) {
-        fn replace<T>(map: Option<&mut FxHashMap<PStr, T>>, regions: &FxHashMap<PStr, Region>) {
+    fn use_region_codes(&mut self, regions: &FxHashMap<Str, Region>) {
+        fn replace<T>(map: Option<&mut FxHashMap<Str, T>>, regions: &FxHashMap<Str, Region>) {
             let Some(map) = map else { return };
-            let mut keys: Vec<PStr> = map.keys().cloned().collect();
+            let mut keys: Vec<Str> = map.keys().cloned().collect();
             keys.sort();
             for key in keys {
                 let Some(Region::Found { code, .. }) = regions.get(&key) else { continue };
@@ -169,19 +170,19 @@ impl Database {
 }
 
 /// The codes in a list that is separated by commas.
-fn code_list(codes: &str) -> FxHashSet<PStr> {
-    codes.split(',').map(PStr::from).collect()
+fn code_list(codes: &str) -> FxHashSet<Str> {
+    codes.split(',').map(Str::from).collect()
 }
 
 impl Settings {
     /// Process the arguments. `program` is the path of the program.
-    pub fn parse(args: Vec<PStr>, program: &PStr, errors: &mut Errors) -> Step<Settings> {
+    pub fn parse(args: Vec<Str>, program: &Str, errors: &mut Errors) -> Step<Settings> {
         let mut s = Settings {
             databases: Vec::new(),
             out_dir: None,
             version: NEW_VERSION.into(),
             verbose: false,
-            languages: LANGUAGES.map(PStr::from).to_vec(),
+            languages: LANGUAGES.map(Str::from).to_vec(),
             no_languages: false,
             regions: FxHashMap::default(),
         };
@@ -196,9 +197,9 @@ impl Settings {
             let arg = match option {
                 b"p" | b"c" | b"cp" | b"l" | b"o" | b"ver" => match args.next() {
                     Some(arg) => arg,
-                    None => return errors.die(pcat!["Expecting argument for -", option, " option\n"]),
+                    None => return errors.die(strcat!["Expecting argument for -", option, " option\n"]),
                 },
-                _ => PStr::EMPTY,
+                _ => Str::EMPTY,
             };
             match option {
                 b"p" => s.set_population(&mut filters, &arg.uc(), *errors)?,
@@ -208,16 +209,16 @@ impl Settings {
                 b"o" => s.out_dir = Some(arg),
                 b"ver" => {
                     if ![OLD_VERSION, NEW_VERSION].iter().any(|v| arg == *v) {
-                        return errors.die(pcat!["Unsupported version number ", arg, "\n"]);
+                        return errors.die(strcat!["Unsupported version number ", arg, "\n"]);
                     }
                     s.version = arg;
                 }
                 b"v" => s.verbose = true,
                 b"h" => {
                     s.print_help();
-                    return Err(Stop { message: PStr::EMPTY, status: 0 });
+                    return Err(Stop { message: Str::EMPTY, status: 0 });
                 }
-                _ => return errors.die(pcat!["Unknown option '-", option, "'\n"]),
+                _ => return errors.die(strcat!["Unknown option '-", option, "'\n"]),
             }
         }
         match s.databases.last_mut() {
@@ -230,7 +231,7 @@ impl Settings {
     }
 
     /// The `-p` option: "NUMBER" or "COUNTRIES=NUMBER".
-    fn set_population(&mut self, filters: &mut Filters, arg: &PStr, errors: Errors) -> Step {
+    fn set_population(&mut self, filters: &mut Filters, arg: &Str, errors: Errors) -> Step {
         let is_number = |s: &[u8]| rx!(r"^\d+$").is_match(s);
         if !arg.contains(&b'=') {
             if !is_number(arg) {
@@ -258,7 +259,7 @@ impl Settings {
         keep: &mut Option<Codes>,
         default: &str,
         option: &str,
-        arg: &PStr,
+        arg: &Str,
         errors: Errors,
     ) -> Step {
         let mut parts = rx!("=").split(arg, 0).into_iter();
@@ -290,20 +291,20 @@ impl Settings {
     }
 
     /// Check the code of a country or region, and remember that the names of the regions are needed.
-    fn add_country(&mut self, country: &PStr, option: &str, errors: Errors) -> Step {
+    fn add_country(&mut self, country: &Str, option: &str, errors: Errors) -> Step {
         let Some(m) = rx!(r"^([A-Z]{2}|\?\?)(\..+)?$").captures(country).filter(|m| option != "p" || &m[1] != b"??")
         else {
-            return errors.die(pcat!["Invalid country/region '", country, "' for -", option, " option\n"]);
+            return errors.die(strcat!["Invalid country/region '", country, "' for -", option, " option\n"]);
         };
         if country.len() > 2 {
-            self.regions.insert(m.pstr(1), Region::Wanted);
+            self.regions.insert(m.str(1), Region::Wanted);
             self.regions.insert(country.clone(), Region::Wanted);
         }
         Ok(())
     }
 
     /// The `-l` option: a list of languages, or of those to remove. ExifTool only removes the first one.
-    fn set_languages(&mut self, arg: &PStr, errors: Errors) -> Step {
+    fn set_languages(&mut self, arg: &Str, errors: Errors) -> Step {
         let languages = rx!(",").split(arg, 0);
         let Some(first) = languages.first() else {
             self.languages.clear();
@@ -315,42 +316,42 @@ impl Settings {
             return Ok(());
         };
         // (this may be a regular expression)
-        match Regex::new(&pcat!["^", removed, "$"], "") {
+        match Regex::new(&strcat!["^", removed, "$"], "") {
             Ok(removed) => self.languages.retain(|l| !removed.is_match(l)),
-            Err(e) => return errors.die(pcat![e, "\n"]),
+            Err(e) => return errors.die(strcat![e, "\n"]),
         }
         Ok(())
     }
 
     /// Find the regions that are given by name or code.
-    pub fn find_regions(&mut self, dir: &PStr, errors: &mut Errors) -> Step {
+    pub fn find_regions(&mut self, dir: &Str, errors: &mut Errors) -> Step {
         if self.regions.is_empty() {
             return Ok(());
         }
-        let file = pcat![dir, "/", REGION_FILE];
+        let file = strcat![dir, "/", REGION_FILE];
         let Some(mut lines) = errors.open(&file) else {
-            return errors.die(pcat!["Error opening ", file, "\n"]);
+            return errors.die(strcat!["Error opening ", file, "\n"]);
         };
         while let Some(line) = lines.read() {
             let items = Items::new(&line);
             let (code, name) = (items.get(0), items.get(1));
-            let country = PStr::from(code.split(|b| *b == b'.').next().unwrap_or_default());
+            let country = Str::from(code.split(|b| *b == b'.').next().unwrap_or_default());
             if !self.regions.contains_key(&country) {
                 continue;
             }
             // allow the region code to be used, and also support the full name, with or without spaces
-            let full = pcat![country, ".", name.uc()];
+            let full = strcat![country, ".", name.uc()];
             let short = full.iter().copied().filter(|b| *b != b' ').collect::<Vec<u8>>().into();
             let Some(key) = [code.clone(), full, short].into_iter().find(|k| self.regions.contains_key(k)) else {
                 continue;
             };
-            self.regions.insert(key, Region::Found { code, name: pcat![country, ".", name] });
+            self.regions.insert(key, Region::Found { code, name: strcat![country, ".", name] });
         }
-        let missing = |(key, region): (&PStr, &Region)| {
+        let missing = |(key, region): (&Str, &Region)| {
             (key.len() != 2 && matches!(region, Region::Wanted)).then(|| key.clone())
         };
         match self.regions.iter().filter_map(missing).min() {
-            Some(region) => errors.die(pcat!["No matching region for ", region, "\n"]),
+            Some(region) => errors.die(strcat!["No matching region for ", region, "\n"]),
             None => Ok(()),
         }
     }
@@ -364,9 +365,9 @@ impl Settings {
 
     /// Print all settings.
     pub fn print(&self) {
-        let languages = PStr::from(self.languages.join(&b','));
+        let languages = Str::from(self.languages.join(&b','));
         let languages = if languages.truthy() { languages } else { "<none>".into() };
-        say(pcat!["Languages to read from input database(s):\n  ", languages, "\n"]);
+        say(strcat!["Languages to read from input database(s):\n  ", languages, "\n"]);
         for database in &self.databases {
             database.print(&self.regions);
         }
@@ -375,7 +376,7 @@ impl Settings {
     fn print_help(&self) {
         const INDENT: &str = "\n              ";
         let keep_populated = KEEP_POPULATED.replacen("PPLG,", &format!("{INDENT}PPLG,"), 1);
-        let languages = PStr::from(self.languages.join(&b','));
+        let languages = Str::from(self.languages.join(&b','));
         let languages = languages.to_text().replacen("ja,", &format!("{INDENT}ja,"), 1);
         let version = &self.version;
         say(format!(
@@ -450,25 +451,25 @@ Author:
 }
 
 /// The file for an argument: this may be the directory of the default database.
-fn database_file(arg: &PStr, errors: &mut Errors) -> Step<PStr> {
+fn database_file(arg: &Str, errors: &mut Errors) -> Step<Str> {
     let file = if arg.is_empty() { b"." } else { &arg[..] };
     // use forward slashes
     let file: Vec<u8> = file.iter().map(|b| if *b == b'\\' { b'/' } else { *b }).collect();
-    let file = PStr::from(file.strip_suffix(b"/").unwrap_or(&file));
-    let file = if errors.is_directory(&file) { pcat![file, "/", DATABASE] } else { file };
+    let file = Str::from(file.strip_suffix(b"/").unwrap_or(&file));
+    let file = if errors.is_directory(&file) { strcat![file, "/", DATABASE] } else { file };
     if errors.exists(&file) {
         return Ok(file);
     }
-    errors.die(pcat!["Error opening database ", file, "\n"])
+    errors.die(strcat!["Error opening database ", file, "\n"])
 }
 
 /// The default database in the current directory, or in that of the program.
-fn default_database(program: &PStr, errors: &mut Errors) -> Step<PStr> {
+fn default_database(program: &Str, errors: &mut Errors) -> Step<Str> {
     if errors.exists(DATABASE.as_bytes()) {
         return Ok(DATABASE.into());
     }
     if let Some(i) = program.iter().rposition(|b| *b == b'/') {
-        let file = pcat![&program[..=i], DATABASE];
+        let file = strcat![&program[..=i], DATABASE];
         if errors.exists(&file) {
             return Ok(file);
         }

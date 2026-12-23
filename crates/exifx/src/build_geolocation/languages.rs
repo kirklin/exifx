@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Writes the modules with the translations of names.
 
-use super::output::{Names, Output};
 use super::*;
-use crate::perl::{catch_warnings, sprintf::sprintf};
+use super::output::{Names, Output};
+use crate::value::sprintf::sprintf;
+use crate::warnings::catch_warnings;
 
 /// Labels of the flags of names, by their bits.
 const FLAG_LABELS: [&str; 4] = ["preferred", "short", "colloquial", "historic"];
@@ -14,19 +15,19 @@ const KINDS: [(Kind, &str); 4] =
 impl Builder {
     /// Write a module for each language, and remove those that were there before. Returns their size.
     pub(super) fn write_languages(&mut self, names: &Names) -> Step<u64> {
-        let dir = pcat![self.out_dir, "/", LANGUAGE_DIRECTORY];
+        let dir = strcat![self.out_dir, "/", LANGUAGE_DIRECTORY];
         self.remove_modules(&dir);
         if self.settings.no_languages {
             self.errors.note(std::fs::remove_dir(path(&dir)));
             return Ok(0);
         }
         let count = self.translations.len();
-        say(pcat!["Writing ", count.to_string(), " language files to ", dir, "...\n"]);
+        say(strcat!["Writing ", count.to_string(), " language files to ", dir, "...\n"]);
         self.errors.note(std::fs::create_dir(path(&dir)));
         let mut size = 0;
         for (language, translations) in std::mem::take(&mut self.translations) {
             let module = language.replace('-', "_");
-            let file = pcat![dir, "/", module, ".pm"];
+            let file = strcat![dir, "/", module, ".pm"];
             let Some(out) = self.errors.create(&file) else {
                 return self.errors.die(format!("Error creating {module}.pm\n"));
             };
@@ -35,7 +36,7 @@ impl Builder {
             if let Some(features) = self.features.translated.get(language.as_bytes()) {
                 out.write("\n\t# feature types\n");
                 for (code, name) in features {
-                    out.write(pcat!["\t", code, " => '", escape(name), "',\n"]);
+                    out.write(strcat!["\t", code, " => '", escape(name), "',\n"]);
                 }
             }
             out.write(");\n\n1; #end\n");
@@ -48,7 +49,7 @@ impl Builder {
     }
 
     /// Remove the modules of the last run.
-    fn remove_modules(&mut self, dir: &PStr) {
+    fn remove_modules(&mut self, dir: &Str) {
         for entry in self.errors.note(std::fs::read_dir(path(dir))).into_iter().flatten().flatten() {
             let name = path_bytes(entry.file_name().as_ref());
             if name.ends_with(b".pm") && !name.starts_with(b".") {
@@ -62,7 +63,7 @@ impl Builder {
         &self,
         out: &mut Output,
         module: &str,
-        translations: BTreeMap<PStr, Vec<PStr>>,
+        translations: BTreeMap<Str, Vec<Str>>,
         names: &Names,
     ) -> Step {
         out.write(format!("# Geolocation language translations for {module}\n"));
@@ -80,7 +81,7 @@ impl Builder {
                     }
                     // (don't add general translation if name is qualified with brackets)
                     if is_first && !translation.contains(&b'(') {
-                        out.write(pcat!["\t'", escape(name.as_bytes()), "' => '", escape(translation), "',\n"]);
+                        out.write(strcat!["\t'", escape(name.as_bytes()), "' => '", escape(translation), "',\n"]);
                         is_first = false;
                         break;
                     }
@@ -131,28 +132,28 @@ fn by_frequency<'a>(places: &[(&[u8], &'a [u8])]) -> Vec<&'a [u8]> {
 /// - "CCRegion,Subregion,City" for a city,
 /// - "CCRegion," for a region, or "CCRR,", with the code of the region, for a subregion,
 /// - "CC," for a country.
-fn translation_of_place(name: &PStr, code: &[u8], translation: &[u8], names: &Names) -> PStr {
+fn translation_of_place(name: &Str, code: &[u8], translation: &[u8], names: &Names) -> Str {
     let translation = escape(translation);
     if code.is_empty() {
         // (this is used as a format in ExifTool)
         let country = names.countries.get(name).cloned().unwrap_or_default();
-        let line = pcat!["\t'", country, ",' => '", translation, "',\n"];
+        let line = strcat!["\t'", country, ",' => '", translation, "',\n"];
         return catch_warnings(|| sprintf(&line, &[]));
     }
     let Some(end) = code.iter().position(|b| *b == b'.') else {
-        return pcat!["\t'", code, escape(name), ",' => '", translation, "',\n"];
+        return strcat!["\t'", code, escape(name), ",' => '", translation, "',\n"];
     };
     // use the names of the region and subregion instead of the code
     let subregion = names.subregions.get(code).cloned().unwrap_or_default();
     let region = match names.regions.get(&code[..end]).filter(|n| n.truthy()) {
-        Some(name) => pcat![&code[..2.min(end)], name],
+        Some(name) => strcat![&code[..2.min(end)], name],
         None => code[..end].into(),
     };
-    pcat!["\t'", escape(&region), ",", escape(&subregion), ",", escape(name), "' => '", translation, "',\n"]
+    strcat!["\t'", escape(&region), ",", escape(&subregion), ",", escape(name), "' => '", translation, "',\n"]
 }
 
 /// Escape the quotes in a string.
-fn escape(text: &[u8]) -> PStr {
+fn escape(text: &[u8]) -> Str {
     let mut out = Vec::with_capacity(text.len());
     for b in text {
         if *b == b'\'' {

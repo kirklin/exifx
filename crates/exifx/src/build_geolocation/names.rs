@@ -2,8 +2,8 @@
 //! The names of features, countries and regions, and names in other languages.
 
 use super::*;
-use crate::perl::unicode::cases;
 use crate::rx;
+use crate::unicode::cases;
 
 /// Codes of features with a fixed index in the database.
 const FEATURES: [&str; 19] = [
@@ -19,13 +19,13 @@ const FLAGS: [(usize, u8); 4] = [(4, 1), (5, 2), (6, 4), (7, 8)];
 
 impl Features {
     pub(super) fn new() -> Features {
-        let codes = FEATURES.map(PStr::from).to_vec();
+        let codes = FEATURES.map(Str::from).to_vec();
         let index = codes.iter().cloned().zip(0..).collect();
         Features { codes, index, names: FxHashMap::default(), translated: FxHashMap::default() }
     }
 
     /// The index of a feature code. "Other" (0) isn't one, like all unknown codes.
-    pub(super) fn index(&self, code: &PStr) -> Option<usize> {
+    pub(super) fn index(&self, code: &Str) -> Option<usize> {
         self.index.get(code).copied().filter(|i| *i != 0)
     }
 
@@ -35,7 +35,7 @@ impl Features {
     }
 
     /// Add a new code.
-    pub(super) fn add(&mut self, code: &PStr) {
+    pub(super) fn add(&mut self, code: &Str) {
         self.index.insert(code.clone(), self.codes.len());
         self.codes.push(code.clone());
     }
@@ -43,7 +43,7 @@ impl Features {
 
 impl Place {
     /// Add a name, unless there is one that differs only in case.
-    fn add_alternate(&mut self, name: &PStr) {
+    fn add_alternate(&mut self, name: &Str) {
         // (names have a line feed if they are in the last column)
         let is_same = |n: &[u8]| n.eq_ignore_ascii_case(name);
         if !self.alternates.iter().any(|n| is_same(n) || n.strip_suffix(b"\n").is_some_and(is_same)) {
@@ -56,11 +56,11 @@ impl Builder {
     /// Read the names of the features. They are optional.
     pub(super) fn read_feature_names(&mut self) {
         let Some(mut lines) = self.open(FEATURE_FILE) else {
-            say(pcat!["Not found: ", self.dir, "/", FEATURE_FILE, "\n"]);
+            say(strcat!["Not found: ", self.dir, "/", FEATURE_FILE, "\n"]);
             say("--> Not storing feature type names\n");
             return;
         };
-        say(pcat!["Reading ", self.dir, "/", FEATURE_FILE, "\n"]);
+        say(strcat!["Reading ", self.dir, "/", FEATURE_FILE, "\n"]);
         while let Some(line) = lines.read() {
             let items = Items::new(&line);
             let code = without_class(&items.get(0));
@@ -79,10 +79,10 @@ impl Builder {
             if language == "en" {
                 continue;
             }
-            let file = pcat![self.dir, "/", FEATURE_FILE];
-            let Some(file) = rx!(r"_en\.").replace(&file, |_| pcat!["_", language, "."]) else { continue };
+            let file = strcat![self.dir, "/", FEATURE_FILE];
+            let Some(file) = rx!(r"_en\.").replace(&file, |_| strcat!["_", language, "."]) else { continue };
             let Some(mut lines) = self.errors.open(&file) else { continue };
-            say(pcat!["Reading ", file, "\n"]);
+            say(strcat!["Reading ", file, "\n"]);
             while let Some(line) = lines.read() {
                 let items = Items::new(&line);
                 let code = without_class(&items.get(0));
@@ -98,7 +98,7 @@ impl Builder {
     /// Read the countries that have cities in the database.
     pub(super) fn read_countries(&mut self) -> Step {
         let mut lines = self.open_needed(COUNTRY_FILE)?;
-        say(pcat!["Reading ", self.dir, "/", COUNTRY_FILE, "\n"]);
+        say(strcat!["Reading ", self.dir, "/", COUNTRY_FILE, "\n"]);
         let mut count = 0;
         while let Some(line) = lines.read() {
             if line.starts_with(b"#") {
@@ -121,7 +121,7 @@ impl Builder {
     /// Read the regions that have cities in the database.
     pub(super) fn read_regions(&mut self) -> Step {
         let mut lines = self.open_needed(REGION_FILE)?;
-        say(pcat!["Reading ", self.dir, "/", REGION_FILE, "\n"]);
+        say(strcat!["Reading ", self.dir, "/", REGION_FILE, "\n"]);
         let mut count = 0;
         while let Some(line) = lines.read() {
             let items = Items::chomped(&line);
@@ -142,7 +142,7 @@ impl Builder {
     /// Read the subregions that have cities in the database.
     pub(super) fn read_subregions(&mut self) -> Step {
         let mut lines = self.open_needed(SUBREGION_FILE)?;
-        say(pcat!["Reading ", self.dir, "/", SUBREGION_FILE, "\n"]);
+        say(strcat!["Reading ", self.dir, "/", SUBREGION_FILE, "\n"]);
         let mut count = 0;
         while let Some(line) = lines.read() {
             let items = Items::chomped(&line);
@@ -175,16 +175,16 @@ impl Builder {
         let lines = if self.settings.no_languages { None } else { self.open(NAMES_FILE) };
         let Some(mut lines) = lines else {
             if !self.settings.no_languages {
-                say(pcat!["Not found: ", self.dir, "/", NAMES_FILE, "\n--> "]);
+                say(strcat!["Not found: ", self.dir, "/", NAMES_FILE, "\n--> "]);
             }
             say("Not writing alternate languages\n");
             self.settings.no_languages = true;
             return;
         };
-        say(pcat!["Reading ", self.dir, "/", NAMES_FILE, "...   0%"]);
-        let languages: FxHashSet<PStr> = self.settings.languages.iter().cloned().collect();
+        say(strcat!["Reading ", self.dir, "/", NAMES_FILE, "...   0%"]);
+        let languages: FxHashSet<Str> = self.settings.languages.iter().cloned().collect();
         // priority of the best name by language and place
-        let mut priorities: FxHashMap<(PStr, PStr), u8> = FxHashMap::default();
+        let mut priorities: FxHashMap<(Str, Str), u8> = FxHashMap::default();
         while let Some(line) = lines.read() {
             self.show_progress(lines.position, lines.size);
             self.add_name(&Items::new(&line), &languages, &mut priorities);
@@ -197,7 +197,7 @@ impl Builder {
     ///
     /// The columns are: ID, ID of the place, language, name, and whether it is preferred, short, colloquial, and
     /// historic.
-    fn add_name(&mut self, items: &Items, languages: &FxHashSet<PStr>, priorities: &mut FxHashMap<(PStr, PStr), u8>) {
+    fn add_name(&mut self, items: &Items, languages: &FxHashSet<Str>, priorities: &mut FxHashMap<(Str, Str), u8>) {
         let (id, language, name) = (items.get(1), items.get(2).lc(), items.get(3));
         let Some(place) = self.places.get_mut(&id) else { return };
         if language.truthy() && !languages.contains(&language) {
@@ -227,37 +227,37 @@ impl Builder {
 }
 
 /// Remove the class of a feature ("P.PPL").
-fn without_class(code: &PStr) -> PStr {
-    rx!(r"^.\.").replace(code, |_| PStr::EMPTY).unwrap_or_else(|| code.clone())
+fn without_class(code: &Str) -> Str {
+    rx!(r"^.\.").replace(code, |_| Str::EMPTY).unwrap_or_else(|| code.clone())
 }
 
 /// The code of a region without the dot: "CA.08" is "CA08".
-pub(super) fn region_code(code: &PStr) -> PStr {
+pub(super) fn region_code(code: &Str) -> Str {
     code.iter().copied().filter(|b| *b != b'.').collect::<Vec<u8>>().into()
 }
 
 /// The code of a subregion without the first dot: "CA.08.3510" is "CA08.3510".
-pub(super) fn subregion_code(code: &PStr) -> PStr {
+pub(super) fn subregion_code(code: &Str) -> Str {
     match code.iter().position(|b| *b == b'.') {
-        Some(i) => pcat![&code[..i], &code[i + 1..]],
+        Some(i) => strcat![&code[..i], &code[i + 1..]],
         None => code.clone(),
     }
 }
 
 /// Write a name in English with capital letters, except for small words.
-fn english_title(name: &PStr) -> PStr {
+fn english_title(name: &Str) -> Str {
     let name = name.ucfirst();
-    let name = rx!(" ([a-z])").replace_all(&name, |m| pcat![" ", m[1].to_ascii_uppercase()]).unwrap_or(name);
+    let name = rx!(" ([a-z])").replace_all(&name, |m| strcat![" ", m[1].to_ascii_uppercase()]).unwrap_or(name);
     let small = rx!(r"(.)\b(Of|Or|A|An|On|In|The|By|For|And)\b");
-    small.replace_all(&name, |m| pcat![m[1], m[2].to_ascii_lowercase()]).unwrap_or(name)
+    small.replace_all(&name, |m| strcat![m[1], m[2].to_ascii_lowercase()]).unwrap_or(name)
 }
 
 /// Write a name in any language with a capital letter at the start of each word.
-fn title(name: &PStr) -> PStr {
+fn title(name: &Str) -> Str {
     let Ok(text) = std::str::from_utf8(name) else {
         // (only ASCII characters are letters if it isn't UTF-8)
         let name = name.ucfirst();
-        return rx!(" (.)").replace_all(&name, |m| pcat![" ", m[1].to_ascii_uppercase()]).unwrap_or(name);
+        return rx!(" (.)").replace_all(&name, |m| strcat![" ", m[1].to_ascii_uppercase()]).unwrap_or(name);
     };
     let mut chars = text.chars();
     let mut out: String = chars.next().map(cases::title_case).unwrap_or_default();
@@ -292,9 +292,9 @@ mod tests {
             ("ßa ßb ǆ ǆ", "ßa ßb ǆ ǆ", "Ssa SSb Ǆ Ǆ"),
             ("ǆa élan été", "ǆa élan été", "ǅa Élan Été"),
         ] {
-            let name = PStr::from(name);
+            let name = Str::from(name);
             assert_eq!((english_title(&name), title(&name)), (english.into(), other.into()), "{name}");
         }
-        assert_eq!(title(&PStr::from(&b"\xe9t\xe9 \xe9t\xe9 x"[..])), &b"\xe9t\xe9 \xe9t\xe9 X"[..]);
+        assert_eq!(title(&Str::from(&b"\xe9t\xe9 \xe9t\xe9 x"[..])), &b"\xe9t\xe9 \xe9t\xe9 X"[..]);
     }
 }

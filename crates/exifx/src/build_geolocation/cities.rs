@@ -2,8 +2,8 @@
 //! The cities of the databases.
 
 use super::*;
-use crate::perl::{num, Sv};
 use crate::rx;
+use crate::value::{num, Value};
 
 /// Codes that are stored as "Other" in version 1.02.
 const NOT_IN_OLD_VERSION: [&str; 3] = ["PPLH", "PPLQ", "PPLW"];
@@ -13,15 +13,15 @@ impl Builder {
     pub(super) fn read_databases(&mut self) -> Step {
         for i in 0..self.settings.databases.len() {
             let file = self.settings.databases[i].file.clone();
-            say(pcat!["Reading ", file, "...   0%"]);
+            say(strcat!["Reading ", file, "...   0%"]);
             OutFile::stdout().flush();
             let Some(mut lines) = self.errors.open(&file) else {
-                return self.errors.die(pcat!["Error opening ", file, "\n"]);
+                return self.errors.die(strcat!["Error opening ", file, "\n"]);
             };
             // (the file exists from now on, so that an older one isn't used by mistake)
-            self.out = self.errors.create(&pcat![self.out_dir, "/", OUT_FILE]);
+            self.out = self.errors.create(&strcat![self.out_dir, "/", OUT_FILE]);
             if self.out.is_none() {
-                return self.errors.die(pcat!["Error creating ", OUT_FILE, " in ", self.out_dir, "\n"]);
+                return self.errors.die(strcat!["Error creating ", OUT_FILE, " in ", self.out_dir, "\n"]);
             }
             self.percent = -1;
             let mut upgraded = false;
@@ -43,7 +43,7 @@ impl Builder {
     /// The columns are: ID, name, name in ASCII, other names, latitude, longitude, feature class, feature code,
     /// country, other countries, codes of the region and subregions (4), population, elevation (2), time zone,
     /// and date.
-    fn read_city(&mut self, database: usize, line: PStr) -> bool {
+    fn read_city(&mut self, database: usize, line: Str) -> bool {
         let items = Items::new(&line);
         let (code, country, region) = (items.get(7), items.get(8), items.get(10));
         if items.len() <= 17 || !rx!(r"^[A-Z]{2}$").is_match(&country) {
@@ -56,13 +56,13 @@ impl Builder {
         database.kept.push(line);
         self.places.insert(items.get(0), Place::default());
         self.used.countries.insert(country.clone());
-        self.used.regions.insert(pcat![country, region]);
-        self.used.subregions.insert(pcat![country, region, ".", items.get(11)]);
+        self.used.regions.insert(strcat![country, region]);
+        self.used.subregions.insert(strcat![country, region, ".", items.get(11)]);
         self.add_feature(&code)
     }
 
     /// Give a new feature code an index. Returns true if this isn't possible in the old version.
-    fn add_feature(&mut self, code: &PStr) -> bool {
+    fn add_feature(&mut self, code: &Str) -> bool {
         if self.features.index(code).is_some() || self.features.is_full() {
             return false;
         }
@@ -99,7 +99,7 @@ impl Builder {
         let key = coordinates(&items.get(4), &items.get(5));
         let population = items.get(14);
         if let Some(other) = self.cities.get(&key) {
-            let order = num::cmp(&Sv::Str(other.population.clone()), &Sv::Str(population.clone()));
+            let order = num::cmp(&Value::Str(other.population.clone()), &Value::Str(population.clone()));
             if order.is_some_and(|o| o.is_ge()) {
                 return false;
             }
@@ -118,7 +118,7 @@ impl Builder {
         if let Some(place) = self.places.get_mut(&id) {
             place.use_country_language(&city.country);
         }
-        self.add_place(Kind::City, &id, &city.name, &pcat![city.country, city.region, ".", city.subregion]);
+        self.add_place(Kind::City, &id, &city.name, &strcat![city.country, city.region, ".", city.subregion]);
         self.cities.insert(key, city);
         true
     }
@@ -126,7 +126,7 @@ impl Builder {
 
 impl Place {
     /// All names, sorted and separated by commas.
-    fn join_alternates(&mut self) -> PStr {
+    fn join_alternates(&mut self) -> Str {
         for name in &mut self.alternates {
             *name = without_commas(name);
         }
@@ -136,7 +136,7 @@ impl Place {
     }
 
     /// Use names in Chinese and English for the variants of the language in this country.
-    fn use_country_language(&mut self, country: &PStr) {
+    fn use_country_language(&mut self, country: &Str) {
         let (language, variant) = match &country[..] {
             b"TW" => ("zh", "zh-tw"),
             b"CN" => ("zh", "zh-cn"),
@@ -144,28 +144,28 @@ impl Place {
             b"GB" => ("en", "en-gb"),
             _ => return,
         };
-        let has_variant = self.names.get(variant.as_bytes()).is_some_and(PStr::truthy);
+        let has_variant = self.names.get(variant.as_bytes()).is_some_and(Str::truthy);
         if let Some(name) = self.names.get(language.as_bytes()).filter(|n| n.truthy() && !has_variant).cloned() {
             self.names.insert(variant.into(), name);
         }
     }
 
     /// Add the names in other languages if they are different. `code` tells where the place is.
-    pub(super) fn add_translations(&self, name: &PStr, code: &[u8], translations: &mut Translations) {
+    pub(super) fn add_translations(&self, name: &Str, code: &[u8], translations: &mut Translations) {
         for language in SUPPORTED_LANGUAGES {
             if let Some(other) = self.names.get(language.as_bytes()).filter(|n| n.truthy() && *n != name) {
                 let places = translations.entry(language).or_default().entry(name.clone()).or_default();
-                places.push(pcat![code, ",", other]);
+                places.push(strcat![code, ",", other]);
             }
         }
     }
 }
 
 /// The coordinates as they are stored in the database: 20 bits for each. Cities with the same are duplicates.
-fn coordinates(latitude: &PStr, longitude: &PStr) -> [u8; 5] {
-    let scale = |val: &PStr, max: f64| {
+fn coordinates(latitude: &Str, longitude: &Str) -> [u8; 5] {
+    let scale = |val: &Str, max: f64| {
         let n = (num::atof(val) + max) / (2.0 * max) * f64::from(0x10_0000) + 0.5;
-        num::to_uv(&Sv::Num(n.trunc())) as u32 & 0xf_ffff
+        num::to_uv(&Value::Num(n.trunc())) as u32 & 0xf_ffff
     };
     let (latitude, longitude) = (scale(latitude, 90.0), scale(longitude, 180.0));
     let ([_, _, a, b], [_, _, c, d]) = ((latitude >> 4).to_be_bytes(), (longitude >> 4).to_be_bytes());
