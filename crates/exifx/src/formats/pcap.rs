@@ -2,19 +2,17 @@
 //! Port of `PCAP.pm`: captured network packets in the PCAP and PCAPNG formats, and CAP files
 //! of the Microsoft Network Monitor.
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, le16, le32, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::filetype::set_file_description;
 use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
-use crate::rx;
+use crate::value::{Str, Value};
 
 /// Extract information from a PCAP, PCAPNG or CAP file.
-///
-/// @perl Image::ExifTool::PCAP::ProcessPCAP
-fn process_pcap(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_pcap(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // verify this is a valid PCAP file
     let Some(head) = raf.read_exact(24) else { return 0 };
@@ -110,9 +108,9 @@ fn process_blocks(et: &mut ExifTool, raf: &Raf) {
             et.warn(format!("Error reading {dir} options"));
             break;
         };
-        let id = if table.contains(opt) { PStr::from(opt.to_string()) } else { format!("{dir}-{opt}").into() };
+        let id = if table.contains(opt) { Str::from(opt.to_string()) } else { format!("{dir}-{opt}").into() };
         let parms = Parms { data_pos: Some(raf.tell() - n), make_tag_info: 1, ..Parms::first(&data, Some(len)) };
-        et.handle_tag_with(table, &id, Sv::Undef, parms);
+        et.handle_tag_with(table, &id, Value::Undef, parms);
     }
 }
 
@@ -129,8 +127,4 @@ fn time_stamp(et: &mut ExifTool, raf: &Raf, head: &[u8], table: Table) {
         let time = (high + get32u(head, 0) as f64) * unit.to_num() + et.get("TSOff").to_num();
         et.handle_tag(table, "TimeStamp", time);
     }
-}
-
-crate::subs! { "Image::ExifTool::PCAP" =>
-    Process ProcessPCAP = process_pcap;
 }

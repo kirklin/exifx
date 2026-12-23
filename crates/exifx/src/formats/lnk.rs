@@ -2,21 +2,20 @@
 //! Port of `LNK.pm`: Windows shortcuts (Shell Link files), and Internet shortcuts, which are
 //! text files with the extension URL.
 
+use crate::{rx, tables};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, get8u, le16, le32, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, table, Table};
-use crate::engine::tag::{SubDir, TagId, TagInfo, TagRef};
+use crate::engine::tag::{TagId, TagInfo, TagRef};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::{num, PStr, Sv};
-use crate::rx;
+use crate::tables::def::SubDir;
+use crate::value::{num, Str, Value};
 
 /// Get DOS date/time. The input is an integer value with the date in the low word, and the
 /// result a string in EXIF format.
-///
-/// @perl Image::ExifTool::LNK::DOSTime
-fn dos_time(val: &Sv) -> PStr {
+pub fn dos_time(val: &Value) -> Str {
     let val = num::numify_named(val, "$val", "right bitshift (>>)");
     // (the text "inf" is a number only at the second use)
     let (first, val) = (num::to_uv(&val), num::to_uv_again(&val));
@@ -34,16 +33,14 @@ fn dos_time(val: &Sv) -> PStr {
 
 /// Extract null-terminated ASCII or Unicode string from data. Returns `None` if start
 /// position is outside bounds.
-///
-/// @perl Image::ExifTool::LNK::GetString
-fn get_string(data: &[u8], pos: i64, unicode: bool) -> Option<PStr> {
+fn get_string(data: &[u8], pos: i64, unicode: bool) -> Option<Str> {
     let rest = data.get(usize::try_from(pos).ok()?..).filter(|r| !r.is_empty())?;
     let end = if unicode {
         rest.as_chunks().0.iter().position(|c| *c == [0, 0]).map(|i| 2 * i)
     } else {
         rest.iter().position(|&b| b == 0)
     };
-    Some(PStr::copy_from(end.map_or(rest, |n| &rest[..n])))
+    Some(Str::copy_from(end.map_or(rest, |n| &rest[..n])))
 }
 
 /// Make sure that there is a definition for an item ID, and return its key in the table.
@@ -88,16 +85,14 @@ fn define_item(table: Table, tag: Option<i64>) -> TagId {
     }
     undefined("$tag", &["hash element", "sprintf"]);
     let info = TagInfo::new(format!("Item_{tag_num:02x}"));
-    info.set_sub_dir(Some(SubDir::table("Image::ExifTool::LNK::UnknownData")));
+    info.set_sub_dir(Some(SubDir::of(&tables::lnk::UNKNOWN_DATA)));
     undefined("$tagID", &["hash element"; 3]);
     add_tag_to_table(table, id.clone(), info, false);
     id
 }
 
 /// Process item ID data (ref 4).
-///
-/// @perl Image::ExifTool::LNK::ProcessItemID
-fn process_item_id(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_item_id(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data().clone();
     let len = data.len() as i64;
     let mut pos = 0;
@@ -136,7 +131,7 @@ fn process_item_id(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         if !has_id {
             ["hash element"; 2].iter().for_each(|op| num::warn_undef_var("$tagID", op));
         }
-        et.handle_tag_with(table, id, Sv::Undef, Parms { no_id: !has_id, ..item.parms(pos, end - pos) });
+        et.handle_tag_with(table, id, Value::Undef, Parms { no_id: !has_id, ..item.parms(pos, end - pos) });
         if let Some(ext) = ext {
             process_extensions(et, &item, ext, table);
         }
@@ -148,7 +143,7 @@ fn process_item_id(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 /// An entry of the item ID list.
 struct Item<'a> {
     /// Data of the whole list
-    data: &'a PStr,
+    data: &'a Str,
     data_pos: Option<i64>,
     pos: i64,
     end: i64,
@@ -211,7 +206,7 @@ fn process_extensions(et: &mut ExifTool, item: &Item, mut start: i64, table: Tab
             info.set("Binary", 1);
             add_tag_to_table(table, id, info, false);
         }
-        et.handle_tag_with(table, id, Sv::Undef, item.parms(start, len));
+        et.handle_tag_with(table, id, Value::Undef, item.parms(start, len));
         if len == 0 {
             break; // (ExifTool would continue forever)
         }
@@ -220,9 +215,7 @@ fn process_extensions(et: &mut ExifTool, item: &Item, mut start: i64, table: Tab
 }
 
 /// Process URI 0xbeef0014 extension (ref 4).
-///
-/// @perl Image::ExifTool::LNK::ProcessURI
-fn process_uri(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_uri(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data().clone();
     let mut pos = dir.start();
     let len = dir.len();
@@ -260,13 +253,13 @@ fn process_uri(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 
 /// The link information data.
 struct LinkInfo<'a> {
-    data: &'a PStr,
+    data: &'a Str,
     data_pos: Option<i64>,
     table: Table,
 }
 
 impl LinkInfo<'_> {
-    fn handle(&self, et: &mut ExifTool, tag: &str, val: impl Into<Sv>, start: i64, size: i64) {
+    fn handle(&self, et: &mut ExifTool, tag: &str, val: impl Into<Value>, start: i64, size: i64) {
         let parms = Parms { data_pos: self.data_pos, ..Parms::at(self.data, start, size) };
         et.handle_tag_with(self.table, tag, val, parms);
     }
@@ -287,8 +280,8 @@ impl LinkInfo<'_> {
         // read Volume ID
         let off = le32(data, 0x0c);
         if off != 0 && off + 0x20 <= data.len() as i64 {
-            self.handle(et, "DriveType", Sv::Undef, off + 4, 4);
-            self.handle(et, "DriveSerialNumber", Sv::Undef, off + 8, 4);
+            self.handle(et, "DriveType", Value::Undef, off + 4, 4);
+            self.handle(et, "DriveSerialNumber", Value::Undef, off + 8, 4);
             let mut pos = get32u(data, off + 0x0c);
             let unicode = pos == 0x14;
             if unicode {
@@ -348,9 +341,7 @@ impl LinkInfo<'_> {
 }
 
 /// Process link information data.
-///
-/// @perl Image::ExifTool::LNK::ProcessLinkInfo
-fn process_link_info(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_link_info(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data().clone();
     if data.len() < 0x24 {
         return 0;
@@ -373,24 +364,20 @@ fn process_link_info(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 
 }
 
 /// Extract information from a INI-format file.
-///
-/// @perl Image::ExifTool::LNK::ProcessINI
 fn process_ini(et: &mut ExifTool, raf: &Raf) -> i64 {
     let table = table("LNK::INI");
     while let Some(line) = raf.read_line_sep(b"\r\n") {
         if let Some(c) = rx!(r"^\[(.*?)\]").captures(&line) {
             et.vprint(0, [&c[1], b" section:\n"].concat());
         } else if let Some(c) = rx!(r"^\s*(\w+)=(.*)\x0d\x0a$").captures(&line) {
-            et.handle_tag_with(table, c.pstr(1), c.pstr(2), Parms { make_tag_info: 1, ..Parms::default() });
+            et.handle_tag_with(table, c.str(1), c.str(2), Parms { make_tag_info: 1, ..Parms::default() });
         }
     }
     1
 }
 
 /// Extract information from a MS Shell Link (Windows shortcut) file.
-///
-/// @perl Image::ExifTool::LNK::ProcessLNK
-fn process_lnk(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_lnk(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // read LNK file header
     let Some(mut head) = raf.read_exact(0x4c) else { return 0 };
@@ -446,7 +433,7 @@ fn read_id_list(et: &mut ExifTool, raf: &Raf, flags: i64, table: Table) -> Optio
         len = data.len() as i64;
     }
     let parms = Parms { data_pos: Some(raf.tell() - len), ..Parms::first(&data, Some(len)) };
-    et.handle_tag_with(table, 0x10000, Sv::Undef, parms);
+    et.handle_tag_with(table, 0x10000, Value::Undef, parms);
     Some(())
 }
 
@@ -471,7 +458,7 @@ fn read_link_info(et: &mut ExifTool, raf: &Raf, flags: i64, table: Table) -> Opt
     }
     let data = [&head[..], &rest[..]].concat().into();
     let parms = Parms { data_pos: Some(raf.tell() - len), ..Parms::first(&data, Some(len)) };
-    et.handle_tag_with(table, 0x20000, Sv::Undef, parms);
+    et.handle_tag_with(table, 0x20000, Value::Undef, parms);
     Some(())
 }
 
@@ -513,7 +500,7 @@ fn read_strings(et: &mut ExifTool, raf: &Raf, flags: i64, table: Table) -> Optio
             len -= width;
             data = data.substr(0, len);
         }
-        let val = if is_unicode { et.decode(&data, "UTF16").into() } else { Sv::Undef };
+        let val = if is_unicode { et.decode(&data, "UTF16").into() } else { Value::Undef };
         let parms = Parms { data_pos: Some(pos), ..Parms::first(&data, Some(len)) };
         et.handle_tag_with(table, 0x30000 | mask, val, parms);
     }
@@ -534,7 +521,7 @@ fn read_extra_data(et: &mut ExifTool, raf: &Raf, table: Table) {
         if len <= 4 {
             continue;
         }
-        let data: PStr = [&head[..], &rest[..]].concat().into();
+        let data: Str = [&head[..], &rest[..]].concat().into();
         let tag = le32(&data, 4);
         let has_sub_dir = |info: &TagRef| info.is_sub_dir();
         let info = table.info(tag).filter(has_sub_dir).or_else(|| table.info(0xa000_0000_i64));
@@ -544,7 +531,7 @@ fn read_extra_data(et: &mut ExifTool, raf: &Raf, table: Table) {
             tag_info: info,
             ..Parms::default()
         };
-        et.handle_tag_with(table, TagId::Int(tag), Sv::Undef, parms);
+        et.handle_tag_with(table, TagId::Int(tag), Value::Undef, parms);
     }
 }
 
@@ -566,14 +553,6 @@ fn check_overlay(et: &mut ExifTool, raf: &Raf) {
     } else if len != 0 {
         et.warn(format!("{len} bytes of null padding at end of file"));
     }
-}
-
-crate::subs! { "Image::ExifTool::LNK" =>
-    Process ProcessLNK = process_lnk;
-    Process ProcessItemID = process_item_id;
-    Process ProcessURI = process_uri;
-    Process ProcessLinkInfo = process_link_info;
-    Val DOSTime = |_, a| dos_time(a.first().unwrap_or(&Sv::Undef)).into();
 }
 
 #[cfg(test)]

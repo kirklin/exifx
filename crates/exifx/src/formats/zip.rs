@@ -9,25 +9,27 @@ mod archive;
 pub use archive::{Failure, Member, Zip};
 
 use super::{capture_one, iwork, ooxml};
+use super::validate::validate_xmp_date;
+use crate::{rx, tables};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, get8u, le32, set_order, Order};
 use crate::engine::dirinfo::DirInfo;
+use crate::engine::modules::require;
 use crate::engine::raf::Raf;
-use crate::engine::table::{add_tag_to_table, require, table, Table};
+use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::TagInfo;
-use crate::engine::ExifTool;
-use crate::perl::{num, Hv, PStr, Sv};
-use crate::{groups, pdata, rx};
+use crate::tables::def::{info, Info};
+use crate::tables::def::Attr::{Group2, List, PrintConv, PrintConvInv, Shift, Validate, Writable};
+use crate::value::{num, Hv, LookUp, Str, Value};
 
 /// Read unsigned LEB (Little Endian Base) from file.
-///
-/// @perl Image::ExifTool::ZIP::ReadULEB
-fn read_uleb(raf: &Raf) -> Sv {
-    let mut val = Sv::Int(0);
+fn read_uleb(raf: &Raf) -> Value {
+    let mut val = Value::Int(0);
     let mut shift = 0u32;
     while let Some(&b) = raf.read(1).first() {
         // (what doesn't fit is lost)
         let part = u64::from(b & 0x7f).checked_shl(shift).unwrap_or(0);
-        val = num::add(&val, &Sv::uint(part));
+        val = num::add(&val, &Value::uint(part));
         if b & 0x80 == 0 {
             break;
         }
@@ -44,9 +46,7 @@ fn check_duplicates(et: &mut ExifTool, count: i64) {
 }
 
 /// Extract information from a RAR file.
-///
-/// @perl Image::ExifTool::ZIP::ProcessRAR
-fn process_rar(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_rar(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let magic = raf.read(7);
     let count = if magic == b"Rar!\x1a\x07\0" {
@@ -58,7 +58,7 @@ fn process_rar(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     } else {
         return 0;
     };
-    et.doc_num = Sv::Int(0);
+    et.doc_num = Value::Int(0);
     check_duplicates(et, count);
     1
 }
@@ -102,7 +102,7 @@ fn process_rar4(et: &mut ExifTool, raf: &Raf) -> i64 {
             // add compressed size to start of data so we can extract it with the other tags
             let data = [&(size as u32).to_le_bytes(), &data[..]].concat();
             doc_num += 1;
-            et.doc_num = Sv::Int(doc_num);
+            et.doc_num = Value::Int(doc_num);
             et.process_directory(&mut DirInfo { data_pt: Some(data.into()), ..DirInfo::default() }, rar);
             size -= n;
         } else if block == 0x75 && size > 6 {
@@ -171,7 +171,7 @@ fn process_rar5(et: &mut ExifTool, raf: &Raf) -> i64 {
             break;
         }
         doc_num += 1;
-        et.doc_num = Sv::Int(doc_num);
+        et.doc_num = Value::Int(doc_num);
         raf.seek(data_size, 1); // skip data section
     }
     et.indent.truncate(et.indent.len() - 2);
@@ -204,9 +204,7 @@ fn read_rar5_file(et: &mut ExifTool, header: &Raf, rar: Table) -> bool {
 }
 
 /// Extract information from a GNU ZIP file.
-///
-/// @perl Image::ExifTool::ZIP::ProcessGZIP
-fn process_gzip(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_gzip(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let head = raf.read(10);
     if !head.starts_with(b"\x1f\x8b\x08") {
@@ -259,8 +257,6 @@ fn process_gzip(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
 }
 
 /// Extract the attributes of a file in an archive. This is for the main ZIP table.
-///
-/// @perl Image::ExifTool::ZIP::HandleMember
 pub fn handle_member(et: &mut ExifTool, member: &Member) {
     let zip = table("ZIP::Main");
     et.handle_tag(zip, 2, member.version_needed);
@@ -268,8 +264,8 @@ pub fn handle_member(et: &mut ExifTool, member: &Member) {
     et.handle_tag(zip, 4, member.method);
     et.handle_tag(zip, 5, member.date_time);
     et.handle_tag(zip, 7, member.crc32);
-    et.handle_tag(zip, 9, Sv::uint(member.compressed_size));
-    et.handle_tag(zip, 11, Sv::uint(member.uncompressed_size));
+    et.handle_tag(zip, 9, Value::uint(member.compressed_size));
+    et.handle_tag(zip, 11, Value::uint(member.uncompressed_size));
     et.handle_tag(zip, 15, member.name());
     if !member.comment.is_empty() {
         et.handle_tag(zip, "_com", &member.comment);
@@ -277,8 +273,6 @@ pub fn handle_member(et: &mut ExifTool, member: &Member) {
 }
 
 /// Look for a file in an archive, and tell about it.
-///
-/// @perl Image::ExifTool::ZIP::ExtractFile
 fn extract_file(et: &mut ExifTool, zip: &Zip, file: &str) -> Option<usize> {
     et.vprint(1, format!("  (Extracting '{file}' from zip archive)\n"));
     zip.member_named(file)
@@ -304,9 +298,7 @@ fn open(et: &mut ExifTool, raf: &Raf) -> Option<Zip> {
 }
 
 /// Extract information from a ZIP file.
-///
-/// @perl Image::ExifTool::ZIP::ProcessZIP, Image::ExifTool::ZIP::WarnProc
-fn process_zip(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_zip(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let Some(head) = raf.read_exact(30).filter(|d| d.starts_with(b"PK\x03\x04")) else { return 0 };
     let count = match open(et, &raf) {
@@ -314,7 +306,7 @@ fn process_zip(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         // process the ZIP file by hand if it is damaged
         None => process_headers(et, &raf, head),
     };
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     check_duplicates(et, count);
     1
 }
@@ -334,13 +326,13 @@ fn process_archive(et: &mut ExifTool, zip: &mut Zip) -> i64 {
     }
     // check for docProps if we couldn't find a MIME type
     if mime.is_some() || !zip.members_matching(rx!(r"^docProps/.*\.(xml|XML)$")).is_empty() {
-        require("Image::ExifTool::OOXML");
+        require("OOXML");
         ooxml::process_docx(et, zip, mime);
         return 0;
     }
     // check for an EIP file
     if !zip.members_matching(rx!(r"^CaptureOne/.*\.(cos|COS)$")).is_empty() {
-        require("Image::ExifTool::CaptureOne");
+        require("CaptureOne");
         capture_one::process_eip(et, zip);
         return 0;
     }
@@ -348,7 +340,7 @@ fn process_archive(et: &mut ExifTool, zip: &mut Zip) -> i64 {
     let iwork_files =
         rx!(r"(?i)^(index\.(xml|apxl)|QuickLook/Thumbnail\.jpg|[^/]+\.(pages|numbers|key)/Index.(zip|xml|apxl))$");
     if !zip.members_matching(iwork_files).is_empty() {
-        require("Image::ExifTool::iWork");
+        require("iWork");
         iwork::process_iwork(et, zip);
         return 0;
     }
@@ -367,7 +359,7 @@ fn process_archive(et: &mut ExifTool, zip: &mut Zip) -> i64 {
 }
 
 /// Get the MIME type of an Office Open file from `[Content_Types].xml`.
-fn office_type(data: &[u8]) -> Option<PStr> {
+fn office_type(data: &[u8]) -> Option<Str> {
     // first look for the main document with the expected name
     let known = rx!(
         r#"\sPartName\s*=\s*['"](?:/ppt/presentation.xml|/word/document.xml|/xl/workbook.xml)['"][^>]*
@@ -379,15 +371,15 @@ fn office_type(data: &[u8]) -> Option<PStr> {
     // and if all else fails, use the default main
     let default = rx!(r#"ContentType\s*=\s*(['"])([^"']+)\.main(\+xml)?\1"#);
     let found = known.captures(data).or_else(|| main_part.captures(data)).or_else(|| default.captures(data));
-    found.map(|c| c.pstr(2)).filter(|m| m.truthy())
+    found.map(|c| c.str(2)).filter(|m| m.truthy())
 }
 
 /// Extract information from an Open Document, IDML or EPUB file. Returns false if it is
 /// something else.
 fn process_open_document(et: &mut ExifTool, zip: &mut Zip, mime: &[u8]) -> bool {
-    let mime = PStr::copy_from(mime);
-    let known = pdata!("ZIP.pm/openDocType").lookup(&mime);
-    et.set_file_and_mime_type(Some(known.map_or("ZIP", |n| n.text())), Some(mime.clone()), None);
+    let mime = Str::copy_from(mime);
+    let known = tables::zip::OPEN_DOC_TYPE.look_up(&mime);
+    et.set_file_and_mime_type(Some(known.unwrap_or("ZIP")), Some(mime.clone()), None);
     if known.is_none() {
         et.warn([b"Unrecognized MIMEType ", &mime[..]].concat());
     }
@@ -449,8 +441,8 @@ fn process_root_file(et: &mut ExifTool, zip: &mut Zip) -> bool {
     if let Some(d) = renamed {
         data = d;
     }
-    let ignore: Hv = [("package".into(), Sv::Int(1)), ("metadata".into(), Sv::Int(1))].into_iter().collect();
-    let mut dir = DirInfo { dir_start: None, ..DirInfo::from_data(data) }.with("IgnoreProp", Sv::hash(ignore));
+    let ignore: Hv = [("package".into(), Value::Int(1)), ("metadata".into(), Value::Int(1))].into_iter().collect();
+    let mut dir = DirInfo { dir_start: None, ..DirInfo::from_data(data) }.with("IgnoreProp", Value::hash(ignore));
     process_xml(et, &mut dir, table("XMP::XML"));
     true
 }
@@ -461,12 +453,17 @@ fn date_tag(id: &[u8]) -> TagInfo {
     if let Some(c) = name.first_mut() {
         c.make_ascii_uppercase();
     }
-    let info = TagInfo::from_sv(&pdata!("Image::ExifTool::XMP::dateTimeInfo").to_sv());
-    info.set("Name", name);
-    info.set("List", "Seq");
-    if info.groups().is_none() {
-        info.set_groups(groups!(2 => "Time"));
-    }
+    static DATE: Info = info("", &[
+        Group2("Time"),
+        Writable("date"),
+        List("Seq"),
+        Shift("Time"),
+        Validate(|v, _| validate_xmp_date(&v.to_str()).into()),
+        PrintConv(|v, cx| cx.date_time(v)),
+        PrintConvInv(|v, cx| cx.inverse_date_with(v, None, true)),
+    ]);
+    let info = TagInfo::of(&DATE);
+    info.set_name(name);
     info
 }
 
@@ -491,7 +488,7 @@ fn process_members(et: &mut ExifTool, zip: &mut Zip) -> i64 {
     let mut doc_num = 0;
     for i in 0..zip.len() {
         doc_num += 1;
-        et.doc_num = Sv::Int(doc_num);
+        et.doc_num = Value::Int(doc_num);
         handle_member(et, &zip.members()[i]);
         let file = zip.members()[i].name().clone();
         // extract things from Sketch files
@@ -502,7 +499,7 @@ fn process_members(et: &mut ExifTool, zip: &mut Zip) -> i64 {
             };
             if tag.is_empty() {
                 et.extract_embedded(Raf::from_data(data));
-                if rx!(r"sketch"; "i").is_match(&et.raw_value("App").to_pstr()) {
+                if rx!(r"sketch"; "i").is_match(&et.raw_value("App").to_str()) {
                     et.override_file_type("SKETCH", None, None);
                 }
             } else {
@@ -510,9 +507,9 @@ fn process_members(et: &mut ExifTool, zip: &mut Zip) -> i64 {
             }
         } else if file == "Index/Document.iwa" && iwork_type.is_none() {
             let ext = et.file_ext.clone().unwrap_or_default();
-            iwork_type = Some(pdata!("ZIP.pm/iWorkType").lookup(&ext).map_or("PAGES", |n| n.text()));
-        } else if let Some(t) = pdata!("ZIP.pm/iWorkFile").lookup(&file) {
-            iwork_type = Some(t.text());
+            iwork_type = Some(tables::zip::IWORK_TYPE.look_up(&ext).unwrap_or("PAGES"));
+        } else if let Some(t) = tables::zip::IWORK_FILE.look_up(&file) {
+            iwork_type = Some(t);
         }
     }
     if let Some(t) = iwork_type {
@@ -523,7 +520,7 @@ fn process_members(et: &mut ExifTool, zip: &mut Zip) -> i64 {
 
 /// Process the ZIP file by hand: extract the values in the local header of each file.
 /// `data` is the start of the first header. Returns the number of files.
-fn process_headers(et: &mut ExifTool, raf: &Raf, mut data: PStr) -> i64 {
+fn process_headers(et: &mut ExifTool, raf: &Raf, mut data: Str) -> i64 {
     let mut doc_num = 0;
     et.vprint(1, "  -- processing as binary data --\n");
     raf.seek(30, 0);
@@ -546,8 +543,8 @@ fn process_headers(et: &mut ExifTool, raf: &Raf, mut data: PStr) -> i64 {
         let len = get16u(&data, 26) + get16u(&data, 28);
         let Some(more) = raf.read_exact(len) else { break };
         doc_num += 1;
-        et.doc_num = Sv::Int(doc_num);
-        let header = PStr::from([&data[..], &more[..]].concat());
+        et.doc_num = Value::Int(doc_num);
+        let header = Str::from([&data[..], &more[..]].concat());
         let mut dir = DirInfo { data_pos: Some(raf.tell() - 30 - len), ..DirInfo::from_data(header) }
             .with("MixedTags", 1); // (to ignore FileComment tag)
         et.process_directory(&mut dir, table("ZIP::Main"));
@@ -569,10 +566,4 @@ fn process_headers(et: &mut ExifTool, raf: &Raf, mut data: PStr) -> i64 {
         }
     }
     doc_num
-}
-
-crate::subs! { "Image::ExifTool::ZIP" =>
-    Process ProcessRAR = process_rar;
-    Process ProcessGZIP = process_gzip;
-    Process ProcessZIP = process_zip;
 }

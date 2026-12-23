@@ -1,23 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `RSRC.pm`: Mac OS resource files, fonts (DFONT) and "._" sidecar files.
 
+use super::font::process_otf;
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, get8u, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
+use crate::engine::modules::require;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
-use crate::engine::table::{require, table, Table};
+use crate::engine::table::{table, Table};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
-use crate::rx;
-
-crate::subs! { "Image::ExifTool::RSRC" =>
-    Process ProcessRSRC = process_rsrc;
-}
+use crate::value::{Str, Value};
 
 /// A resource found in the resource map.
 struct Resource {
-    ty: PStr,
+    ty: Str,
     id: i64,
     /// Position of its data, starting with the length
     offset: i64,
@@ -25,9 +22,7 @@ struct Resource {
 }
 
 /// Read information from a Mac resource file.
-///
-/// @perl Image::ExifTool::RSRC::ProcessRSRC
-fn process_rsrc(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_rsrc(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     // allow access with data reference
     let raf = dir.raf.clone().unwrap_or_else(|| Raf::from_data(dir.data()));
     let Some((map, data_off, map_off)) = read_map(&raf) else { return 0 };
@@ -77,7 +72,7 @@ fn process_rsrc(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
 
 /// Validate the format as thoroughly as practical, and read the resource map. Also returns
 /// the offsets of the data and of the map.
-fn read_map(raf: &Raf) -> Option<(PStr, i64, i64)> {
+fn read_map(raf: &Raf) -> Option<(Str, i64, i64)> {
     let header = raf.read_exact(30)?;
     let int = |pos: usize| header.get(pos..pos + 4).map_or(0, |b| i64::from(u32::from_be_bytes([b[0], b[1], b[2], b[3]])));
     let (data_off, map_off, data_len, map_len) = (int(0), int(4), int(8), int(12));
@@ -129,7 +124,7 @@ fn process_resource(et: &mut ExifTool, dir: &mut DirInfo, res: &Resource) {
     if !known {
         return;
     }
-    let val: Sv = match &res.ty[..] {
+    let val: Value = match &res.ty[..] {
         b"vers" => match long_version(&val) {
             Some(v) => et.decode(&v, "MacRoman").into(),
             None => return,
@@ -139,9 +134,8 @@ fn process_resource(et: &mut ExifTool, dir: &mut DirInfo, res: &Resource) {
             if !raf.seek(res.offset + 4, 0) {
                 return;
             }
-            dir.base = Some(res.offset + 4);
-            require("Image::ExifTool::Font");
-            if et.call_process(&find_code("Image::ExifTool::Font::ProcessOTF"), dir, table) == 0 {
+            require("Font");
+            if process_otf(et, &raf, res.offset + 4) == 0 {
                 et.warn("Unrecognized sfnt resource format");
             }
             override_font_type(et);
@@ -171,7 +165,7 @@ fn process_resource(et: &mut ExifTool, dir: &mut DirInfo, res: &Resource) {
                 return;
             }
             let val = val.substr(4, n);
-            rx!(r"\0.*").replace_all(&val, |_| PStr::EMPTY).unwrap_or(val).into() // truncate at null
+            rx!(r"\0.*").replace_all(&val, |_| Str::EMPTY).unwrap_or(val).into() // truncate at null
         }
         b"STR#" if len > 2 => match string_list(&val) {
             Some(list) => list,
@@ -195,13 +189,13 @@ fn override_font_type(et: &mut ExifTool) {
 }
 
 /// Name of a resource (a Pascal string), or the empty string.
-fn resource_name(raf: &Raf, offset: i64) -> PStr {
+fn resource_name(raf: &Raf, offset: i64) -> Str {
     let len = raf.read_at(offset, 1).map_or(0, |b| get8u(&b, 0));
-    if len == 0 { PStr::EMPTY } else { raf.read_exact(len).unwrap_or_default() }
+    if len == 0 { Str::EMPTY } else { raf.read_exact(len).unwrap_or_default() }
 }
 
 /// The long version string of a 'vers' resource, which is after the short version.
-fn long_version(val: &PStr) -> Option<PStr> {
+fn long_version(val: &Str) -> Option<Str> {
     let len = val.len() as i64;
     if len <= 8 {
         return None;
@@ -215,7 +209,7 @@ fn long_version(val: &PStr) -> Option<PStr> {
 }
 
 /// Extract a list of strings (ref http://simtech.sourceforge.net/tech/strings.html).
-fn string_list(val: &PStr) -> Option<Sv> {
+fn string_list(val: &Str) -> Option<Value> {
     let len = val.len() as i64;
     let num = get16u(val, 0);
     if num & 0xf000 != 0 {
@@ -232,8 +226,8 @@ fn string_list(val: &PStr) -> Option<Sv> {
         if pos + n > len {
             break;
         }
-        list.push(Sv::Str(val.substr(pos, n)));
+        list.push(Value::Str(val.substr(pos, n)));
         pos += n;
     }
-    Some(Sv::list(list))
+    Some(Value::list(list))
 }

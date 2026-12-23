@@ -4,15 +4,17 @@
 
 mod woff;
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, le32, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
+use crate::engine::modules::require;
 use crate::engine::raf::Raf;
-use crate::engine::table::{get_lang_info, require, table, Table};
+use crate::engine::table::{get_lang_info, table, Table};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
 use crate::formats::postscript::{get_input_record_separator, process_ps};
-use crate::perl::{num, tr, PStr, Sv};
-use crate::{pdata, rx};
+use crate::tables::font::{TT_CHARSET, TT_LANG, TT_PLATFORM};
+use crate::value::{num, tr, LookUp, Str, Value};
 use rustc_hash::FxHashMap;
 
 /// OTF tags to process (skip all others)
@@ -26,8 +28,6 @@ fn is_type_only(et: &ExifTool) -> bool {
 }
 
 /// Read information from a TrueType font collection (TTC) (refs 2,3).
-///
-/// @perl Image::ExifTool::Font::ProcessTTC
 fn process_ttc(et: &mut ExifTool, raf: &Raf, base: i64) -> i64 {
     let Some(head) = raf.read_exact(12) else { return 0 };
     if !rx!(r"^ttcf\0[\x01\x02]\0\0").is_match(&head) {
@@ -60,7 +60,7 @@ fn process_ttc(et: &mut ExifTool, raf: &Raf, base: i64) -> i64 {
 
 /// Read the languages of the language-tag record (in format 1 Naming table only) (ref 2).
 /// `pos` is the position after the names.
-fn read_languages(et: &mut ExifTool, data: &PStr, pos: i64, strings: i64) -> FxHashMap<i64, PStr> {
+fn read_languages(et: &mut ExifTool, data: &Str, pos: i64, strings: i64) -> FxHashMap<i64, Str> {
     let size = data.len() as i64;
     let mut languages = FxHashMap::default();
     if get16u(data, 0) != 1 || pos + 2 > size {
@@ -91,13 +91,11 @@ fn read_languages(et: &mut ExifTool, data: &PStr, pos: i64, strings: i64) -> FxH
 /// its position in the file, or 0 if it was compressed, and `transformed` is true to skip
 /// because data is transformed. Returns true to stop processing the table. (The data is `None` if the
 /// entry starts behind the end of the uncompressed data.)
-///
-/// @perl Image::ExifTool::Font::ProcessTableEntry
 fn process_table_entry(
     et: &mut ExifTool,
     index: i64,
     tag: &[u8],
-    data: Option<&PStr>,
+    data: Option<&Str>,
     offset: i64,
     transformed: bool,
 ) -> bool {
@@ -131,7 +129,7 @@ fn process_table_entry(
         return false;
     }
     if tag != b"name" {
-        et.handle_tag_with(table("Font::Main"), tag, Sv::Undef, Parms::first(data, Some(size)));
+        et.handle_tag_with(table("Font::Main"), tag, Value::Undef, Parms::first(data, Some(size)));
         return false;
     }
     // process the 'name' tag
@@ -163,11 +161,11 @@ fn process_table_entry(
 /// Extract an entry of the naming table. `strings` is the start of the strings.
 fn process_name(
     et: &mut ExifTool,
-    data: &PStr,
+    data: &Str,
     offset: i64,
     index: i64,
     strings: i64,
-    languages: &FxHashMap<i64, PStr>,
+    languages: &FxHashMap<i64, Str>,
 ) {
     let field = |i: i64| get16u(data, 6 + index * 12 + 2 * i);
     let (platform, encoding, lang_id, name_id, len, pos) = (field(0), field(1), field(2), field(3), field(4), field(5));
@@ -178,17 +176,17 @@ fn process_name(
     let mut val = data.substr(pos, len);
     let mut lang = None;
     let mut charset = None;
-    let system = pdata!("Font.pm/ttPlatform").lookup_int(platform).map(|n| n.text());
+    let system = TT_PLATFORM.look_up(platform);
     // translate from specified encoding
     if let Some(sys) = system {
-        lang = pdata!("Image::ExifTool::Font::ttLang")
-            .lookup(sys)
-            .and_then(|l| l.lookup_int(lang_id))
-            .map(|n| n.to_pstr())
+        lang = TT_LANG
+            .look_up(sys)
+            .and_then(|names| names.look_up(lang_id))
+            .map(Str::from)
             .or_else(|| languages.get(&lang_id).cloned())
-            .filter(PStr::truthy);
+            .filter(Str::truthy);
         // (uninterpreted text has an empty character set)
-        let set = pdata!("Font.pm/ttCharset").lookup(sys).and_then(|c| c.lookup_int(encoding)).map(|n| n.text());
+        let set = TT_CHARSET.look_up(sys).and_then(|names| names.look_up(encoding));
         charset = set.filter(|s| !s.is_empty());
         if let Some(charset) = charset {
             // translate to ExifTool character set
@@ -229,9 +227,7 @@ fn process_name(
 }
 
 /// Read information from a TrueType font file (OTF or TTF) (refs 1,2).
-///
-/// @perl Image::ExifTool::Font::ProcessOTF
-fn process_otf(et: &mut ExifTool, raf: &Raf, base: i64) -> i64 {
+pub fn process_otf(et: &mut ExifTool, raf: &Raf, base: i64) -> i64 {
     let Some(head) = raf.read_exact(12) else { return 0 };
     if !rx!(r"^(\0\x01\0\0|OTTO|true|typ1|\xa5(kbd|lst))[\0\x01]").is_match(&head) {
         return 0;
@@ -265,10 +261,8 @@ fn process_otf(et: &mut ExifTool, raf: &Raf, base: i64) -> i64 {
 }
 
 /// Read information from an Adobe Font Metrics file (AFM, ACFM, AMFM) (ref 6).
-///
-/// @perl Image::ExifTool::Font::ProcessAFM
 fn process_afm(et: &mut ExifTool, raf: &Raf) -> i64 {
-    require("Image::ExifTool::PostScript");
+    require("PostScript");
     // (everything is one line if there are no line breaks at the beginning)
     let separator = get_input_record_separator(raf).unwrap_or_default();
     let line = raf.read_line_sep(separator).unwrap_or_default();
@@ -283,7 +277,7 @@ fn process_afm(et: &mut ExifTool, raf: &Raf) -> i64 {
         return 1;
     }
     let table = table("Font::AFM");
-    let mut comment: Option<PStr> = None;
+    let mut comment: Option<Str> = None;
     while let Some(line) = raf.read_line_sep(separator) {
         if !rx!(r"^Comment\s").is_match(&line) {
             if let Some(comment) = comment.take() {
@@ -291,14 +285,14 @@ fn process_afm(et: &mut ExifTool, raf: &Raf) -> i64 {
             }
         }
         let Some(c) = rx!(r"^(\w+)\s+(.*?)[\x0d\x0a]").captures(&line) else { continue };
-        let (mut tag, mut val) = (c.pstr(1), c.pstr(2));
+        let (mut tag, mut val) = (c.str(1), c.str(2));
         if tag == "Comment" {
             if let Some(c) = rx!(r"^(Creation Date):\s+(.*)").captures(&c[2]) {
-                (tag, val) = (c.pstr(1), c.pstr(2));
+                (tag, val) = (c.str(1), c.str(2));
             }
         }
         // (some values may be in brackets)
-        if let Some(v) = rx!(r"^\((.*)\)$").replace(&val, |c| c.pstr(1)) {
+        if let Some(v) = rx!(r"^\((.*)\)$").replace(&val, |c| c.str(1)) {
             val = v;
         }
         if tag == "Comment" {
@@ -343,17 +337,15 @@ fn process_pfm(et: &mut ExifTool, raf: &Raf, head: &[u8]) -> i64 {
     // extract the font names
     if raf.seek(name_pos, 0) {
         if let Some(c) = rx!(r"^([\x20-\xff]+)\0([\x20-\xff]+)\0").captures(&raf.read(256)) {
-            et.handle_tag(table, "fontname", c.pstr(1));
-            et.handle_tag(table, "postfont", c.pstr(2));
+            et.handle_tag(table, "fontname", c.str(1));
+            et.handle_tag(table, "postfont", c.str(2));
         }
     }
     1
 }
 
 /// Read information from various format font files.
-///
-/// @perl Image::ExifTool::Font::ProcessFont
-fn process_font(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_font(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let base = dir.base.unwrap_or(0);
     let head = raf.read(24);
@@ -371,19 +363,11 @@ fn process_font(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         if c.get(1).is_some() && raf.seek(6, 0) {
             et.set_file_type_to(Some("PFB"), None, None);
         }
-        require("Image::ExifTool::PostScript");
+        require("PostScript");
         process_ps(et, dir, Table::none())
     } else if matches!(head[..], [0, 1 | 2, ..]) {
         process_pfm(et, &raf, &head) // PFM
     } else {
         woff::process_woff(et, &raf)
     }
-}
-
-crate::subs! { "Image::ExifTool::Font" =>
-    Process ProcessFont = process_font;
-    Process ProcessOTF = |et, dir, _| match &dir.raf {
-        Some(raf) => process_otf(et, &raf.clone(), dir.base.unwrap_or(0)),
-        None => 0,
-    };
 }

@@ -5,46 +5,40 @@
 //! The attributes are read and written by the programs of macOS that ExifTool also uses.
 
 use super::plist::process_binary_plist;
+use crate::{groups, rx, tables};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, get8u, set_order, Order};
 use crate::engine::charset::TextOrder;
 use crate::engine::convert::{convert_unix_time, get_unix_time, local_time_zone};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::files::unix_time;
-use crate::engine::table::{add_tag_to_table, make_tag_name, require, table, Table};
+use crate::engine::modules::require;
+use crate::engine::out::flush_all;
+use crate::engine::table::{add_tag_to_table, make_tag_name, table, Table};
 use crate::engine::tag::TagInfo;
-use crate::engine::ExifTool;
-use crate::perl::pstr::clip;
-use crate::perl::stream::flush_all;
-use crate::perl::time::{localtime, strftime};
-use crate::perl::{PStr, Sv};
+use crate::sys::time::{localtime, strftime};
+use crate::tables::def::Conv;
+use crate::value::{LookUp, Str, Value};
+use crate::value::string::clip;
 use crate::write::new_value::NvRef;
-use crate::{groups, pdata, rx};
 use std::ffi::OsString;
 use std::process::{Command, Stdio};
 
-crate::subs! { "Image::ExifTool::MacOS" =>
-    Process ProcessMacOS = |et, dir, _| process_mac_os(et, dir);
-    Process ProcessATTR = process_attr;
-    Val MDItemLocalTime = |_, a| md_item_local_time(&a.first().map(Sv::to_pstr).unwrap_or_default()).into();
+/// The tags that can be written.
+pub fn writable_tags() -> &'static [&'static str] {
+    tables::writer::WRITABLE_MAC_OS_TAGS
 }
 
-/// `@writableMacOSTags`
-pub fn writable_tags() -> Vec<&'static str> {
-    pdata!("@Writer.pl/writableMacOSTags").items().map(|n| n.text()).collect()
-}
-
-/// `MDItemLocalTime($val)`: convert OS MDItem time string ("2017-02-21 17:21:43 +0000") to
+/// `MDItemLocalTime`: convert OS MDItem time string ("2017-02-21 17:21:43 +0000") to
 /// standard EXIF-formatted local time with timezone.
-///
-/// @perl Image::ExifTool::MacOS::MDItemLocalTime
-fn md_item_local_time(val: &PStr) -> PStr {
-    let mut val: PStr = val.iter().map(|&b| if b == b'-' { b':' } else { b }).collect::<Vec<u8>>().into();
+pub fn md_item_local_time(val: &Str) -> Str {
+    let mut val: Str = val.iter().map(|&b| if b == b'-' { b':' } else { b }).collect::<Vec<u8>>().into();
     if let Some(s) = rx!(r" ?([-+]\d{2}):?(\d{2})").replace(&val, |c| [&c[1], b":", &c[2]].concat().into()) {
         val = s;
     }
     // convert from UTC to local time
     if rx!(r"\+00:00$").is_match(&val) {
-        if let Some(time) = get_unix_time(&val, 0).filter(Sv::truthy) {
+        if let Some(time) = get_unix_time(&val, 0).filter(Value::truthy) {
             val = convert_unix_time(&time, true, None);
         }
     }
@@ -59,7 +53,7 @@ fn argument(s: &[u8]) -> OsString {
 }
 
 /// Output of a program, and whether it succeeded. Its error messages are ignored.
-fn output(program: &str, args: &[&str], file: &PStr) -> (Vec<u8>, bool) {
+fn output(program: &str, args: &[&str], file: &Str) -> (Vec<u8>, bool) {
     flush_all();
     match Command::new(program).args(args).arg(argument(file)).stderr(Stdio::null()).output() {
         Ok(out) => (out.stdout, out.status.success()),
@@ -69,9 +63,7 @@ fn output(program: &str, args: &[&str], file: &PStr) -> (Vec<u8>, bool) {
 
 /// `System(@args)`: call system command, redirecting all output to `/dev/null`. Returns the
 /// status code as in Perl: 0 if there was no error, or 256 times the exit code.
-///
-/// @perl Image::ExifTool::MacOS::System
-fn system(args: &[PStr]) -> i64 {
+fn system(args: &[Str]) -> i64 {
     let Some((program, args)) = args.split_first() else { return -1 };
     let args = args.iter().map(|a| argument(a));
     flush_all();
@@ -79,7 +71,7 @@ fn system(args: &[PStr]) -> i64 {
         Ok(status) => {
             #[cfg(unix)]
             let code = std::os::unix::process::ExitStatusExt::into_raw(status);
-            #[cfg(not(unix))]
+            #[cfg(windows)]
             let code = status.code().unwrap_or(-1) << 8;
             code.into()
         }
@@ -89,12 +81,10 @@ fn system(args: &[PStr]) -> i64 {
 
 // ---- writing ------------------------------------------------------------------------------
 
-/// `SetMacOSTags($et, $file, \@setTags)`: set MacOS MDItem and XAttr tags from new tag values.
+/// `SetMacOSTags`: set MacOS MDItem and XAttr tags from new tag values.
 /// Returns 1 if something was set OK, 0 if there was nothing to do, -1 if there was an error
 /// (and a warning was issued). There may be errors even if 1 is returned.
-///
-/// @perl Image::ExifTool::MacOS::SetMacOSTags
-pub fn set_mac_os_tags(et: &mut ExifTool, file: &PStr, tags: &[&str]) -> i64 {
+pub fn set_mac_os_tags(et: &mut ExifTool, file: &Str, tags: &[&str]) -> i64 {
     let mut result = 0;
     for &tag in tags {
         let (val, Some(nv)) = et.new_file_value(tag) else { continue };
@@ -109,15 +99,15 @@ pub fn set_mac_os_tags(et: &mut ExifTool, file: &PStr, tags: &[&str]) -> i64 {
                 continue;
             }
         }
-        let val = val.map(|v| v.to_pstr());
+        let val = val.map(|v| v.to_str());
         let set = match tag {
             "MDItemFSCreationDate" | "FileCreateDate" => set_creation_date(file, val.unwrap_or_default()),
             "MDItemUserTags" => set_user_tags(et, file, &nv, overwrite, &mut result),
-            _ => match pdata!("MacOS.pm/delXAttr").lookup(tag) {
+            _ => match tables::mac_os::DEL_XATTR.look_up(tag) {
                 Some(attr) => SetTag {
                     // (will get this error if attribute doesn't exist)
                     silent_error: Some(256),
-                    ..SetTag::new(["/usr/bin/xattr".into(), "-d".into(), attr.to_pstr(), file.clone()], val)
+                    ..SetTag::new(["/usr/bin/xattr".into(), "-d".into(), attr.into(), file.clone()], val)
                 },
                 None => set_finder_info(et, file, tag, val),
             },
@@ -129,7 +119,7 @@ pub fn set_mac_os_tags(et: &mut ExifTool, file: &PStr, tags: &[&str]) -> i64 {
             }
             result = 1;
         } else if set.silent_error != Some(error) {
-            let program = set.command.first().map_or_else(|| "tag".into(), PStr::to_text);
+            let program = set.command.first().map_or_else(|| "tag".into(), Str::to_text);
             let program = program.rsplit('/').next().unwrap_or_default();
             et.warn(format!("Error {error} running \"{program}\" to set {tag}"));
             if result == 0 {
@@ -144,9 +134,9 @@ pub fn set_mac_os_tags(et: &mut ExifTool, file: &PStr, tags: &[&str]) -> i64 {
 #[derive(Default)]
 struct SetTag {
     /// Program and its arguments, or empty if there is nothing (more) to do.
-    command: Vec<PStr>,
+    command: Vec<Str>,
     /// The new value for verbose output, if any.
-    val: Option<PStr>,
+    val: Option<Str>,
     /// Status code of an error that isn't reported.
     silent_error: Option<i64>,
     /// Status code of a program that was already called.
@@ -154,15 +144,15 @@ struct SetTag {
 }
 
 impl SetTag {
-    fn new(command: impl Into<Vec<PStr>>, val: Option<PStr>) -> SetTag {
+    fn new(command: impl Into<Vec<Str>>, val: Option<Str>) -> SetTag {
         SetTag { command: command.into(), val, ..SetTag::default() }
     }
 }
 
-fn set_creation_date(file: &PStr, mut val: PStr) -> SetTag {
+fn set_creation_date(file: &Str, mut val: Str) -> SetTag {
     // convert to local time if value has a time zone
     if val.iter().any(|b| matches!(b, b'-' | b'+' | b'Z')) {
-        if let Some(time) = get_unix_time(&val, 1).filter(Sv::truthy) {
+        if let Some(time) = get_unix_time(&val, 1).filter(Value::truthy) {
             val = convert_unix_time(&time, true, None);
         }
         let end = val.iter().position(|b| matches!(b, b'-' | b'+')).unwrap_or(val.len());
@@ -177,26 +167,26 @@ fn set_creation_date(file: &PStr, mut val: PStr) -> SetTag {
 }
 
 /// (tested with "tag" version 0.9.0)
-fn set_user_tags(et: &mut ExifTool, file: &PStr, nv: &NvRef, overwrite: i64, result: &mut i64) -> SetTag {
+fn set_user_tags(et: &mut ExifTool, file: &Str, nv: &NvRef, overwrite: i64, result: &mut i64) -> SetTag {
     let vals = et.get_new_value_list(nv);
-    let command = |option: &str, tags: &PStr| ["/usr/local/bin/tag".into(), option.into(), tags.clone(), file.clone()];
+    let command = |option: &str, tags: &Str| ["/usr/local/bin/tag".into(), option.into(), tags.clone(), file.clone()];
     let del = nv.del_value.borrow().clone().unwrap_or_default();
     if overwrite < 0 && !del.is_empty() {
         // delete specified tags
-        let del = Sv::join(",", &del);
+        let del = Value::join(",", &del);
         let error = system(&command("-r", &del));
         if error == 0 {
             et.verbose_value("- MDItemUserTags", &del.into(), "");
             *result = 1;
         }
         if error != 0 || vals.is_empty() {
-            let val = vals.first().map(Sv::to_pstr);
+            let val = vals.first().map(Value::to_str);
             return SetTag { error, val, ..SetTag::default() };
         }
         // (there is more to do if there are tags to add)
     }
     // add new tags, or overwrite or delete existing tags
-    let val = Sv::join(",", &vals);
+    let val = Value::join(",", &vals);
     if overwrite > 0 {
         et.vprint(1, "    - MDItemUserTags = (all)\n");
     }
@@ -205,9 +195,9 @@ fn set_user_tags(et: &mut ExifTool, file: &PStr, nv: &NvRef, overwrite: i64, res
 }
 
 /// Set comment or label with the Finder.
-fn set_finder_info(et: &mut ExifTool, file: &PStr, tag: &str, val: Option<PStr>) -> SetTag {
+fn set_finder_info(et: &mut ExifTool, file: &Str, tag: &str, val: Option<Str>) -> SetTag {
     // escape backslashes and quotes for AppleScript
-    let escape = |s: &PStr| -> Vec<u8> {
+    let escape = |s: &Str| -> Vec<u8> {
         s.iter().flat_map(|&b| if matches!(b, b'\\' | b'"') { vec![b'\\', b] } else { vec![b] }).collect()
     };
     let (attr, val, text) = if tag == "MDItemFinderComment" {
@@ -218,7 +208,7 @@ fn set_finder_info(et: &mut ExifTool, file: &PStr, tag: &str, val: Option<PStr>)
         ("comment", Some(val), text)
     } else {
         // convert from label to label index (0 for no label)
-        let label = val.as_ref().filter(|v| v.truthy()).map_or(0, |v| 8 - Sv::from(v).to_int());
+        let label = val.as_ref().filter(|v| v.truthy()).map_or(0, |v| 8 - Value::from(v).to_int());
         ("label index", val, label.to_string().into_bytes())
     };
     let find = [b"set fp to POSIX file \"", &escape(file)[..], b"\" as alias"].concat();
@@ -228,10 +218,8 @@ fn set_finder_info(et: &mut ExifTool, file: &PStr, tag: &str, val: Option<PStr>)
 
 // ---- reading ------------------------------------------------------------------------------
 
-/// `ExtractMDItemTags($et, $file)`: extract MacOS metadata item tags.
-///
-/// @perl Image::ExifTool::MacOS::ExtractMDItemTags
-pub fn extract_md_item_tags(et: &mut ExifTool, file: &PStr) {
+/// `ExtractMDItemTags`: extract MacOS metadata item tags.
+pub fn extract_md_item_tags(et: &mut ExifTool, file: &Str) {
     et.vprint(0, "(running mdls)");
     let (out, ok) = output("/usr/bin/mdls", &[], file);
     if !ok || out.is_empty() {
@@ -241,24 +229,24 @@ pub fn extract_md_item_tags(et: &mut ExifTool, file: &PStr) {
     let table = table("MacOS::MDItem");
     et.indent += "| ";
     et.verbose_dir("MDItem", None, None);
-    let mut tag = PStr::EMPTY;
-    let mut list: Option<Vec<Sv>> = None; // (values of a list that hasn't ended yet)
+    let mut tag = Str::EMPTY;
+    let mut list: Option<Vec<Value>> = None; // (values of a list that hasn't ended yet)
     for line in lines(&out) {
         let (val, first) = match &mut list {
             None => {
                 let Some(c) = rx!(r"^k?(\w+)\s*= ").captures(line) else { continue };
-                tag = c.pstr(1);
+                tag = c.str(1);
                 if c.after() == b"(" {
                     list = Some(Vec::new()); // (start of a list)
                     continue;
                 }
-                let val = PStr::from(unquote(c.after()));
+                let val = Str::from(unquote(c.after()));
                 (et.decode(&val, "UTF8").into(), val)
             }
             // (end of a list; an empty one isn't recognized as the end, as in ExifTool)
             Some(items) if line == b")" => {
-                let Some(first) = items.first().map(Sv::to_pstr) else { continue };
-                (Sv::list(std::mem::take(items)), first)
+                let Some(first) = items.first().map(Value::to_str) else { continue };
+                (Value::list(std::mem::take(items)), first)
             }
             Some(items) => {
                 // add item to list
@@ -297,7 +285,7 @@ fn unquote(s: &[u8]) -> &[u8] {
 }
 
 /// Un-escape quotes, and then backslashes.
-fn unescape(s: &[u8]) -> PStr {
+fn unescape(s: &[u8]) -> Str {
     let step = |s: &[u8], escaped: u8| {
         let mut out = Vec::with_capacity(s.len());
         let mut bytes = s.iter().peekable();
@@ -316,16 +304,15 @@ fn end_indent(et: &mut ExifTool) {
 }
 
 /// Definition for an MDItem tag that isn't in the table. `val` is the (first) value.
-fn new_md_item(tag: &PStr, val: &[u8], is_list: bool) -> TagInfo {
+fn new_md_item(tag: &Str, val: &[u8], is_list: bool) -> TagInfo {
     let info = TagInfo::default();
-    let has = |name: &str| crate::perl::pstr::index(tag, name.as_bytes(), 0).is_some();
+    let has = |name: &str| crate::value::string::index(tag, name.as_bytes(), 0).is_some();
     let mut group = None;
     // check for a date/time format
     if rx!(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}").is_match(val) {
         group = Some("Time");
-        for (key, conv) in pdata!("MacOS.pm/mdDateInfo").iter() {
-            info.set(&String::from_utf8_lossy(key), conv.to_sv());
-        }
+        info.set_value_conv(Some(Conv::Func(|v, _| md_item_local_time(&v.to_str()).into())));
+        info.set_print_conv(Some(Conv::Func(|v, cx| cx.date_time(v))));
     }
     // change tags like "com_apple_mail_xxx" to "AppleMailXxx"
     let name = tag.strip_prefix(b"com_").unwrap_or(tag); // remove leading "com_"
@@ -346,11 +333,9 @@ fn new_md_item(tag: &PStr, val: &[u8], is_list: bool) -> TagInfo {
     info
 }
 
-/// `ReadXAttrValue($et, $table, $tag, $val)`: value of a MacOS extended attribute. Returns
+/// `ReadXAttrValue`: value of a MacOS extended attribute. Returns
 /// `None` if there is no simple value, or if it isn't valid.
-///
-/// @perl Image::ExifTool::MacOS::ReadXAttrValue
-fn read_x_attr_value(et: &mut ExifTool, table: Table, tag: &PStr, val: PStr) -> Option<Sv> {
+fn read_x_attr_value(et: &mut ExifTool, table: Table, tag: &Str, val: Str) -> Option<Value> {
     // add to our table if necessary
     if !table.contains(tag) {
         let info = TagInfo::new(x_attr_name(tag));
@@ -362,26 +347,26 @@ fn read_x_attr_value(et: &mut ExifTool, table: Table, tag: &PStr, val: PStr) -> 
     }
     if val.starts_with(b"bplist0") {
         let mut dir = DirInfo { data_pt: Some(val), ..DirInfo::default() };
-        require("Image::ExifTool::PLIST");
+        require("PLIST");
         if process_binary_plist(et, &mut dir, Some(table)) {
             let val = dir.get("Value");
-            return (!val.is_hash()).then(|| if is_binary(&val) { Sv::bin(val.to_pstr()) } else { val });
+            return (!val.is_hash()).then(|| if is_binary(&val) { Value::bin(val.to_str()) } else { val });
         }
         let name = table.info(tag).map(|t| t.name()).unwrap_or_default();
         et.warn(format!("Error decoding {name}"));
         return None;
     }
-    let val = Sv::Str(val);
-    Some(if is_binary(&val) { Sv::bin(val.to_pstr()) } else { val })
+    let val = Value::Str(val);
+    Some(if is_binary(&val) { Value::bin(val.to_str()) } else { val })
 }
 
 /// Is this a value that shouldn't be shown?
-fn is_binary(val: &Sv) -> bool {
-    !val.is_ref() && (val.to_pstr().contains(&0) || val.to_pstr().len() > 200)
+fn is_binary(val: &Value) -> bool {
+    !val.is_ref() && (val.to_str().contains(&0) || val.to_str().len() > 200)
 }
 
 /// Generate tag name from attribute name.
-fn x_attr_name(tag: &PStr) -> PStr {
+fn x_attr_name(tag: &Str) -> Str {
     let mut name = &tag[..];
     if let Some(apple) = tag.strip_prefix(b"com.apple.").filter(|s| !s.contains(&b'\n')) {
         name = apple;
@@ -397,15 +382,13 @@ fn x_attr_name(tag: &PStr) -> PStr {
 }
 
 /// Remove random ID after `kMDLabel` in tag ID.
-fn x_attr_id(name: &[u8]) -> PStr {
+fn x_attr_id(name: &[u8]) -> Str {
     let label = rx!("^com.apple.metadata:kMDLabel_.*"; "s");
     label.replace(name, |_| "com.apple.metadata:kMDLabel".into()).unwrap_or(name.into())
 }
 
-/// `ExtractXAttrTags($et, $file)`: read MacOS extended attribute tags using 'xattr' utility.
-///
-/// @perl Image::ExifTool::MacOS::ExtractXAttrTags
-pub fn extract_x_attr_tags(et: &mut ExifTool, file: &PStr) {
+/// `ExtractXAttrTags`: read MacOS extended attribute tags using 'xattr' utility.
+pub fn extract_x_attr_tags(et: &mut ExifTool, file: &Str) {
     et.vprint(0, "(running xattr)");
     let (out, ok) = output("/usr/bin/xattr", &["-lx"], file);
     if !ok {
@@ -417,7 +400,7 @@ pub fn extract_x_attr_tags(et: &mut ExifTool, file: &PStr) {
     let table = table("MacOS::XAttr");
     et.indent += "| ";
     et.verbose_dir("XAttr", None, None);
-    let mut tag: Option<PStr> = None;
+    let mut tag: Option<Str> = None;
     let mut val: Option<Vec<u8>> = None;
     let mut warn = 0;
     for line in lines(&out).chain([&b""[..]]) {
@@ -468,10 +451,8 @@ fn read_hex(line: &[u8]) -> Option<Vec<u8>> {
     rest.is_empty().then(|| pairs.iter().map(|[a, b]| (a << 4 | b) as u8).collect())
 }
 
-/// `GetFileCreateDate($et, $file)`: extract MacOS file creation date/time.
-///
-/// @perl Image::ExifTool::MacOS::GetFileCreateDate
-pub fn get_file_create_date(et: &mut ExifTool, file: &PStr) {
+/// `GetFileCreateDate`: extract MacOS file creation date/time.
+pub fn get_file_create_date(et: &mut ExifTool, file: &Str) {
     // (there is no need to run a program for this in Rust)
     et.vprint(0, "(running stat)");
     let Ok(time) = std::fs::symlink_metadata(et.encode_file_name(file)).and_then(|m| m.created()) else {
@@ -486,10 +467,8 @@ pub fn get_file_create_date(et: &mut ExifTool, file: &PStr) {
 }
 
 /// Read ATTR metadata from "._" file.
-/// (ref https://www.swiftforensics.com/2018/11/the-dot-underscore-file-format.html)
-///
-/// @perl Image::ExifTool::MacOS::ProcessATTR
-fn process_attr(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+/// (ref <https://www.swiftforensics.com/2018/11/the-dot-underscore-file-format.html>)
+pub fn process_attr(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let data_pos = dir.pos();
     let data_len = data.len() as i64;
@@ -536,10 +515,8 @@ fn process_attr(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 
 /// Read information from a MacOS "._" sidecar file. Returns 1 on success, 0 if this wasn't a
 /// valid "._" file.
-/// (ref https://www.swiftforensics.com/2018/11/the-dot-underscore-file-format.html)
-///
-/// @perl Image::ExifTool::MacOS::ProcessMacOS
-fn process_mac_os(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+/// (ref <https://www.swiftforensics.com/2018/11/the-dot-underscore-file-format.html>)
+pub fn process_mac_os(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let Some(hdr) = raf.read_exact(26) else { return 0 };
     if !hdr.starts_with(b"\0\x05\x16\x07\0") || hdr[6..24] != b"\0\0Mac OS X        "[..] {
@@ -575,7 +552,7 @@ fn process_mac_os(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
             break;
         };
         let parms = Parms { data_pt: Some(data), data_pos: Some(off), index: Some(i), ..Parms::default() };
-        et.handle_tag_with(table, tag, Sv::Undef, parms);
+        et.handle_tag_with(table, tag, Value::Undef, parms);
     }
     1
 }

@@ -2,14 +2,14 @@
 //! Port of `Torrent.pm`: BitTorrent files, which contain a dictionary in the "bencode"
 //! format. Items of lists are extracted as separate tags with an index in their name.
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::charset::is_utf8;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
-use crate::engine::table::{add_tag_to_table, get_tag_table, table, Table};
+use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::{TagInfo, TagRef};
-use crate::engine::ExifTool;
-use crate::perl::{num, Hv, PStr, Sv};
-use crate::rx;
+use crate::value::{num, Hv, Str, Value};
 use std::collections::VecDeque;
 
 /// Read this many bytes at once.
@@ -23,7 +23,7 @@ const MAX_DEPTH: usize = 200;
 struct Reader<'a> {
     raf: &'a Raf,
     data: Vec<u8>,
-    /// Position in the data (`pos($$dataPt)`), or `None` after something unexpected.
+    /// Position in the data, or `None` after something unexpected.
     pos: Option<usize>,
     /// `BencodeEOF`: the end of the file was reached.
     eof: bool,
@@ -34,8 +34,6 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     /// Read 64kB more data into buffer.
-    ///
-    /// @perl Image::ExifTool::Torrent::ReadMore
     fn read_more(&mut self, pos: usize) {
         let more = self.raf.read(CHUNK);
         if more.len() as i64 != CHUNK {
@@ -50,9 +48,7 @@ impl Reader<'_> {
 
     /// Read a bencoded value: a hash, a list, a string, or a reference to binary data. `None`
     /// is returned at the end of a list, a dictionary or the data, or if there is an error.
-    ///
-    /// @perl Image::ExifTool::Torrent::ReadBencode
-    fn read(&mut self, et: &mut ExifTool) -> Option<Sv> {
+    fn read(&mut self, et: &mut ExifTool) -> Option<Value> {
         // read more if necessary (keep a minimum of 64 bytes in the buffer)
         let pos = self.pos?;
         if self.data.len() - pos < 64 && !self.eof {
@@ -67,7 +63,7 @@ impl Reader<'_> {
             // integer
             b'i' => {
                 let c = rx!(r"\G(-?\d+)e").captures(rest)?;
-                let val = c.pstr(1);
+                let val = c.str(1);
                 self.pos = Some(pos + 1 + c.end());
                 Some(val.into())
             }
@@ -92,7 +88,7 @@ impl Reader<'_> {
             // byte string
             b'0'..=b'9' if rest.iter().find(|b| !b.is_ascii_digit()) == Some(&b':') => {
                 let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
-                let len = PStr::copy_from(&self.data[pos..pos + 1 + digits]);
+                let len = Str::copy_from(&self.data[pos..pos + 1 + digits]);
                 self.read_string(et, &len, pos + digits + 2)
             }
             _ => {
@@ -104,47 +100,47 @@ impl Reader<'_> {
         }
     }
 
-    fn read_dictionary(&mut self, et: &mut ExifTool) -> Sv {
+    fn read_dictionary(&mut self, et: &mut ExifTool) -> Value {
         let mut dict = Hv::new();
         while let Some(key) = self.read(et) {
             // the key must be a byte string
             let key = match key {
-                Sv::Ref(r) => r.borrow().to_pstr(),
-                Sv::Hash(_) | Sv::Array(_) => {
+                Value::Ref(r) => r.borrow().to_str(),
+                Value::Hash(_) | Value::Array(_) => {
                     self.error = Some("Bad dictionary key");
                     break;
                 }
-                k => k.to_pstr(),
+                k => k.to_str(),
             };
             let Some(val) = self.read(et) else { break };
             dict.insert(key, val);
         }
-        Sv::hash(dict)
+        Value::hash(dict)
     }
 
-    fn read_list(&mut self, et: &mut ExifTool) -> Sv {
+    fn read_list(&mut self, et: &mut ExifTool) -> Value {
         let mut list = Vec::new();
         while let Some(val) = self.read(et) {
             list.push(val);
         }
-        Sv::list(list)
+        Value::list(list)
     }
 
     /// Read a string that starts at a position. `len` is its length as written in the file.
-    fn read_string(&mut self, et: &mut ExifTool, len: &PStr, pos: usize) -> Option<Sv> {
+    fn read_string(&mut self, et: &mut ExifTool, len: &Str, pos: usize) -> Option<Value> {
         self.pos = Some(pos);
         let size = num::parse_num(len);
-        let more = num::sub(&size, &Sv::from(self.data.len() - pos));
+        let more = num::sub(&size, &Value::from(self.data.len() - pos));
         let val = if more.to_num() <= 0.0 {
             let end = pos + size.to_int() as usize;
             self.pos = Some(end);
-            PStr::copy_from(self.data.get(pos..end)?)
+            Str::copy_from(self.data.get(pos..end)?)
         } else if more.to_num() > MAX_STRING {
             // just skip over really long values
             // (What remains in the buffer is not skipped, so this ends with an error. Numbers above
             // the largest position become negative, which goes back in the file.)
             if self.raf.seek(num::to_iv(&more), 1) {
-                return Some(Sv::bin([b"(Binary data ", &len[..], b" bytes)"].concat()));
+                return Some(Value::bin([b"(Binary data ", &len[..], b" bytes)"].concat()));
             }
             self.error = Some("Truncated byte string");
             return None;
@@ -162,7 +158,7 @@ impl Reader<'_> {
         // return as binary data unless it is a reasonable-length ASCII string
         let is_text = val.iter().all(|b| matches!(b, b'\t' | 0x20..=0x7e));
         Some(if val.len() > 256 || (!is_text && is_utf8(&val, false) < 0) {
-            Sv::bin(val)
+            Value::bin(val)
         } else if is_text {
             val.into()
         } else {
@@ -185,11 +181,11 @@ fn uc_first(s: &[u8]) -> Vec<u8> {
 struct Target {
     table: Table,
     /// ID and name of the tag for the dictionary, if it is stored in the table of its parent.
-    base: Option<(PStr, PStr)>,
+    base: Option<(Str, Str)>,
 }
 
 /// Make a name for a tag that isn't in the table.
-fn make_name(tag: &[u8], base: Option<&PStr>) -> PStr {
+fn make_name(tag: &[u8], base: Option<&Str>) -> Str {
     // capitalize all words in tag name and remove illegal characters
     let first = uc_first(tag);
     let name = rx!(r"[^-_a-zA-Z0-9]+(.?)").replace_all(&first, |c| c[1].to_ascii_uppercase().into());
@@ -202,7 +198,7 @@ fn make_name(tag: &[u8], base: Option<&PStr>) -> PStr {
 }
 
 /// Make the name of a list item: indices replace each "1" in the name.
-fn indexed_name(name: &[u8], index: &[i64]) -> PStr {
+fn indexed_name(name: &[u8], index: &[i64]) -> Str {
     let mut out: Vec<u8> = Vec::new();
     let mut used = 0;
     for &b in name {
@@ -227,11 +223,9 @@ fn indexed_name(name: &[u8], index: &[i64]) -> PStr {
 
 /// Extract tags from dictionary hash. `index` are the indices of the lists that contain it.
 /// Returns the number of tags.
-///
-/// @perl Image::ExifTool::Torrent::ExtractTags
 fn extract_tags(et: &mut ExifTool, dict: &Hv, target: &Target, index: &[i64]) -> i64 {
     let mut count = 0;
-    let mut tags: Vec<&PStr> = dict.keys().collect();
+    let mut tags: Vec<&Str> = dict.keys().collect();
     tags.sort();
     for tag in tags {
         count += extract_tag(et, tag, &dict[tag], target, index);
@@ -240,12 +234,12 @@ fn extract_tags(et: &mut ExifTool, dict: &Hv, target: &Target, index: &[i64]) ->
 }
 
 /// Extract one entry of a dictionary, or all items if it is a list.
-fn extract_tag(et: &mut ExifTool, tag: &PStr, val: &Sv, target: &Target, index: &[i64]) -> i64 {
+fn extract_tag(et: &mut ExifTool, tag: &Str, val: &Value, target: &Target, index: &[i64]) -> i64 {
     let table = target.table;
     let mut count = 0;
     let mut index = index.to_vec();
     let mut item = None; // number of the list item
-    let mut more: VecDeque<Sv> = VecDeque::from([val.clone()]);
+    let mut more: VecDeque<Value> = VecDeque::from([val.clone()]);
     while let Some(mut val) = more.pop_front() {
         let mut id = match &target.base {
             Some((base, _)) => [&base[..], b"/", &tag[..]].concat().into(),
@@ -260,15 +254,15 @@ fn extract_tag(et: &mut ExifTool, tag: &PStr, val: &Sv, target: &Target, index: 
         let items = val.as_list().map(|l| l.to_vec());
         if let Some(items) = items {
             if info.flag("JoinPath") {
-                let names = items.iter().map(|v| if v.is_ref() { "(Binary data)".into() } else { v.to_pstr() });
-                val = names.collect::<Vec<PStr>>().join(&b'/').into();
+                let names = items.iter().map(|v| if v.is_ref() { "(Binary data)".into() } else { v.to_str() });
+                val = names.collect::<Vec<Str>>().join(&b'/').into();
             } else {
                 if items.is_empty() {
                     continue; // ignore empty arrays
                 }
                 more.extend(items);
                 // continue expanding nested lists
-                if more.front().is_some_and(Sv::is_array) {
+                if more.front().is_some_and(Value::is_array) {
                     continue;
                 }
                 val = more.pop_front().unwrap_or_default();
@@ -298,14 +292,14 @@ fn extract_tag(et: &mut ExifTool, tag: &PStr, val: &Sv, target: &Target, index: 
 }
 
 /// A copy of a tag definition with another name.
-fn renamed(info: &TagRef, name: PStr) -> TagInfo {
+fn renamed(info: &TagRef, name: Str) -> TagInfo {
     let copy = TagInfo::clone(info);
     copy.set("Name", name);
     copy
 }
 
 /// Store a value, or extract the tags of a dictionary. Returns the number of tags.
-fn store(et: &mut ExifTool, target: &Target, id: &PStr, info: &TagRef, val: Sv, index: &[i64]) -> i64 {
+fn store(et: &mut ExifTool, target: &Target, id: &Str, info: &TagRef, val: Value, index: &[i64]) -> i64 {
     let Some(dict) = val.as_hash().map(|h| h.clone()) else {
         // handle this simple tag value
         et.handle_tag(target.table, id, val);
@@ -316,7 +310,7 @@ fn store(et: &mut ExifTool, target: &Target, id: &PStr, info: &TagRef, val: Sv, 
         return 1;
     }
     // extract tags from this dictionary
-    let sub = info.sub_dir().and_then(|s| get_tag_table(s.tag_table.as_ref()?));
+    let sub = info.sub_dir().and_then(|s| s.table());
     let target = match sub {
         Some(table) => Target { table, base: None },
         // use hash ID and Name as base for contained tags to avoid conflicts
@@ -326,9 +320,7 @@ fn store(et: &mut ExifTool, target: &Target, id: &PStr, info: &TagRef, val: Sv, 
 }
 
 /// Process a BitTorrent file.
-///
-/// @perl Image::ExifTool::Torrent::ProcessTorrent
-fn process_torrent(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_torrent(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let mut reader = Reader { raf: &raf, data: Vec::new(), pos: Some(0), eof: false, error: None, depth: 0 };
     let dict = reader.read(et).unwrap_or_default();
@@ -336,15 +328,11 @@ fn process_torrent(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         et.warn(format!("Bencode error: {err}"));
     }
     let Some(dict) = dict.as_hash().map(|h| h.clone()) else { return 0 };
-    let has = |key: &[u8]| dict.get(key).is_some_and(Sv::truthy);
+    let has = |key: &[u8]| dict.get(key).is_some_and(Value::truthy);
     if !has(b"announce") && !has(b"created by") && !has(b"info") {
         return 0;
     }
     et.set_file_type();
     let target = Target { table: table("Torrent::Main"), base: None };
     (extract_tags(et, &dict, &target, &[]) != 0).into()
-}
-
-crate::subs! { "Image::ExifTool::Torrent" =>
-    Process ProcessTorrent = process_torrent;
 }

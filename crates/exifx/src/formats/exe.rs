@@ -2,18 +2,16 @@
 //! Port of `EXE.pm`: executable files and libraries of Windows (PE, NE), DOS (MZ), macOS
 //! (Mach-O, PEF) and Unix (ELF), static libraries, scripts, and compiled help files (CHM).
 
+use crate::{rx, tables};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32s, get32u, le16, le32, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
-use crate::{pdata, rx};
+use crate::value::{LookUp, Str, Value};
 
 /// Extract information from a CHM file.
-///
-/// @perl Image::ExifTool::EXE::ProcessCHM
-fn process_chm(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_chm(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(data) = dir.raf.as_ref().and_then(|raf| raf.read_exact(56)) else { return 0 };
     if !rx!(r"^ITSF.{20}\x10\xfd\x01\x7c\xaa\x7b\xd0\x11\x9e\x0c\0\xa0\xc9\x22\xe6\xec"; "s").is_match(&data) {
         return 0;
@@ -27,9 +25,7 @@ fn process_chm(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
 /// Read Unicode string (null terminated) from resource. Returns the string in UTF-8, or in
 /// the current character set if `current` is set, and the end position (rounded up to nearest
 /// 4 bytes).
-///
-/// @perl Image::ExifTool::EXE::ReadUnicodeStr
-fn read_unicode_str(et: &mut ExifTool, data: &PStr, mut pos: i64, end: i64, current: bool) -> (PStr, i64) {
+fn read_unicode_str(et: &mut ExifTool, data: &Str, mut pos: i64, end: i64, current: bool) -> (Str, i64) {
     let end = end.min(data.len() as i64); // (be safe)
     let start = pos;
     let mut len = 0;
@@ -53,9 +49,7 @@ fn align(pos: i64) -> i64 {
 }
 
 /// Process Windows PE Version Resource. Returns true on success.
-///
-/// @perl Image::ExifTool::EXE::ProcessPEVersion
-fn process_pe_version(et: &mut ExifTool, data: &PStr) -> bool {
+fn process_pe_version(et: &mut ExifTool, data: &Str) -> bool {
     let end = data.len() as i64;
     let mut pos = 0;
     let mut first = true;
@@ -107,7 +101,7 @@ fn process_pe_version(et: &mut ExifTool, data: &PStr) -> bool {
 }
 
 /// Process the string table at a position of a version resource. Returns false on error.
-fn process_pe_strings(et: &mut ExifTool, data: &PStr, mut pos: i64, end: i64) -> bool {
+fn process_pe_strings(et: &mut ExifTool, data: &Str, mut pos: i64, end: i64) -> bool {
     let table = table("EXE::PEString");
     let mut first = true;
     while pos + 6 < end {
@@ -132,7 +126,7 @@ fn process_pe_strings(et: &mut ExifTool, data: &PStr, mut pos: i64, end: i64) ->
             // CharacterSet is otherwise)
             let (language, charset) = tag.split_at_checked(4).unwrap_or((&tag, b""));
             et.handle_tag(table, "LanguageCode", language.to_ascii_uppercase());
-            let charset = PStr::from(charset.to_ascii_uppercase());
+            let charset = Str::from(charset.to_ascii_uppercase());
             if charset.truthy() {
                 et.handle_tag(table, "CharacterSet", charset);
             }
@@ -142,7 +136,7 @@ fn process_pe_strings(et: &mut ExifTool, data: &PStr, mut pos: i64, end: i64) ->
         let val = if val_len != 0 {
             read_unicode_str(et, data, val_pos, entry_end, true).0
         } else {
-            PStr::EMPTY
+            Str::EMPTY
         };
         et.handle_tag_with(table, tag, val, Parms { make_tag_info: 1, ..Parms::default() });
         // step to next entry (padded to an even word)
@@ -160,8 +154,6 @@ struct Section {
 }
 
 /// Get actual file offset given a virtual address in a PE file.
-///
-/// @perl Image::ExifTool::EXE::GetFileOffset
 fn get_file_offset(addr: i64, sections: &[Section]) -> Option<i64> {
     let is_inside = |s: &&Section| (s.virtual_address..s.virtual_address + s.size).contains(&addr);
     sections.iter().find(is_inside).map(|s| addr + s.base - s.virtual_address)
@@ -182,8 +174,6 @@ struct Resources<'a> {
 
 impl Resources<'_> {
     /// Process Windows PE Resources: a directory at a position from the start of the section.
-    ///
-    /// @perl Image::ExifTool::EXE::ProcessPEResources
     fn process(&mut self, et: &mut ExifTool, start: i64, level: usize) -> Option<()> {
         if level > 10 || self.left == 0 {
             return None; // protect against deep recursion
@@ -202,7 +192,7 @@ impl Resources<'_> {
             let (name, pos) = (le32(entry, 0), le32(entry, 4));
             if level == 0 {
                 // set resource type if this is the 0th level directory
-                let kind = pdata!("EXE.pm/resourceType").lookup_int(name).map(|n| n.text());
+                let kind = tables::exe::RESOURCE_TYPE.look_up(name);
                 self.is_version = kind == Some("Version");
                 // ignore everything but the Version resource unless verbose
                 if et.verbose() != 0 {
@@ -236,8 +226,6 @@ impl Resources<'_> {
 
 /// Process Windows PE file data dictionary. Returns the sections, and false if there is an
 /// error processing the PE resources.
-///
-/// @perl Image::ExifTool::EXE::ProcessPEDict
 fn process_pe_dict(et: &mut ExifTool, raf: &Raf, data: &[u8]) -> (Vec<Section>, bool) {
     let mut resources = None; // position of the first resource section
     let mut text = None;
@@ -265,8 +253,6 @@ fn process_pe_dict(et: &mut ExifTool, raf: &Raf, data: &[u8]) -> (Vec<Section>, 
 
 /// Override file type if necessary for Mach object files and libraries. `fat` is "fat " for
 /// a fat binary.
-///
-/// @perl Image::ExifTool::EXE::MachOverride
 fn mach_override(et: &mut ExifTool, object_type: i64, fat: &str) {
     let (kind, ext) = match object_type {
         1 => ("object file", "O"),
@@ -280,8 +266,6 @@ fn mach_override(et: &mut ExifTool, object_type: i64, fat: &str) {
 
 /// Extract tags from Mach header. `get_object_type` is set to extract the object type.
 /// Returns true if Mach header was found.
-///
-/// @perl Image::ExifTool::EXE::ExtractMachTags
 fn extract_mach_tags(et: &mut ExifTool, data: &[u8], get_object_type: bool) -> bool {
     // get information about mach header based on the magic number (first 4 bytes)
     let (bits, order) = match data.get(..4) {
@@ -310,7 +294,7 @@ fn extract_mach_tags(et: &mut ExifTool, data: &[u8], get_object_type: bool) -> b
         let object_type = get32u(data, 12);
         et.handle_tag(table, 5, object_type);
         // (a file may end before the flags, and there is a warning if they are undefined)
-        et.handle_tag(table, 6, if data.len() < 28 { Sv::Undef } else { get32u(data, 24).into() });
+        et.handle_tag(table, 6, if data.len() < 28 { Value::Undef } else { get32u(data, 24).into() });
         // override file type if this is an object file or library
         mach_override(et, object_type, "");
     } else {
@@ -326,9 +310,7 @@ fn set_type(et: &mut ExifTool, file_type: &str) {
 }
 
 /// Extract information from an EXE file.
-///
-/// @perl Image::ExifTool::EXE::ProcessEXE
-fn process_exe(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_exe(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let head = raf.read(0x40);
     // (only the file type is wanted if FastScan is 3)
@@ -392,7 +374,7 @@ fn process_mz(et: &mut ExifTool, raf: &Raf, head: &[u8], fast: bool) {
         et.warn("Invalid file size in DOS header");
     }
     // read the Windows NE, PE or LE (virtual device driver) header
-    let data = if raf.seek(le32(head, 60), 0) { raf.read(0x40) } else { PStr::EMPTY };
+    let data = if raf.seek(le32(head, 60), 0) { raf.read(0x40) } else { Str::EMPTY };
     match data.get(..2) {
         Some(b"NE") => {
             // check for DLL
@@ -408,7 +390,7 @@ fn process_mz(et: &mut ExifTool, raf: &Raf, head: &[u8], fast: bool) {
 }
 
 /// Windows PE file. `data` is the start of the header.
-fn process_pe(et: &mut ExifTool, raf: &Raf, mut data: PStr, fast: bool) {
+fn process_pe(et: &mut ExifTool, raf: &Raf, mut data: Str, fast: bool) {
     // PE header comes at byte 4 in data:
     //   4 int16u Machine
     //   6 int16u NumberOfSections
@@ -420,7 +402,7 @@ fn process_pe(et: &mut ExifTool, raf: &Raf, mut data: PStr, fast: bool) {
     let main = table("EXE::Main");
     let flags = le16(&data, 22); // ImageFileCharacteristics
     // (the bit depth depends on the name of the machine type)
-    let machine = main.info(0).map(|info| info.get("PrintConv").get(&le16(&data, 4).to_string()).to_pstr());
+    let machine = main.info(0).and_then(|info| info.print_conv()?.look_up(le16(&data, 4))).map(|v| v.to_str());
     let kind = if machine.is_some_and(|m| rx!("64").is_match(&m)) { "Win64" } else { "Win32" };
     let ext = if flags & 0x2000 != 0 { "DLL" } else { "EXE" };
     et.set_file_type_to(Some(&format!("{kind} {ext}")), None, Some(ext));
@@ -496,7 +478,7 @@ fn process_pe_debug(et: &mut ExifTool, raf: &Raf, data: &[u8]) {
                 _ => continue,
             };
             // use timestamp from debug dir
-            let data = PStr::from([&entry[4..8], &data[4..]].concat());
+            let data = Str::from([&entry[4..8], &data[4..]].concat());
             let mut dir = DirInfo { data_pos: Some(pos), ..DirInfo::from_data(data) };
             et.process_directory(&mut dir, table);
         } else if len > 12 {
@@ -505,7 +487,7 @@ fn process_pe_debug(et: &mut ExifTool, raf: &Raf, data: &[u8]) {
             if le32(&data, 8) != 0 {
                 exe = et.decode(&exe, "UTF16");
             }
-            if let Some(s) = rx!(r"\0.*").replace(&exe, |_| PStr::EMPTY) {
+            if let Some(s) = rx!(r"\0.*").replace(&exe, |_| Str::EMPTY) {
                 exe = s; // truncate at null
             }
             let parms = Parms { data_pt: Some(data), data_pos: Some(pos), ..Parms::default() };
@@ -515,7 +497,7 @@ fn process_pe_debug(et: &mut ExifTool, raf: &Raf, data: &[u8]) {
 }
 
 /// Mach-O (Mac OS X)
-fn process_mach_o(et: &mut ExifTool, raf: &Raf, head: &PStr, fast: bool) {
+fn process_mach_o(et: &mut ExifTool, raf: &Raf, head: &Str, fast: bool) {
     // Mach-O executable
     // (ref http://developer.apple.com/documentation/DeveloperTools/Conceptual/MachORuntime/Reference/reference.html)
     if head.starts_with(b"\xca\xfe\xba\xbe") {
@@ -529,7 +511,7 @@ fn process_mach_o(et: &mut ExifTool, raf: &Raf, head: &PStr, fast: bool) {
 }
 
 /// Mach-O file for more than one architecture, or Java bytecode
-fn process_fat_mach_o(et: &mut ExifTool, raf: &Raf, head: &PStr, fast: bool) {
+fn process_fat_mach_o(et: &mut ExifTool, raf: &Raf, head: &Str, fast: bool) {
     set_order(Order::Big);
     let count = get32u(head, 4); // get architecture count
     // Java bytecode .class files have the same magic number, so we need to look deeper
@@ -588,7 +570,7 @@ fn process_fat_mach_o(et: &mut ExifTool, raf: &Raf, head: &PStr, fast: bool) {
 }
 
 /// ELF (Unix)
-fn process_elf(et: &mut ExifTool, head: &PStr, fast: bool) {
+fn process_elf(et: &mut ExifTool, head: &Str, fast: bool) {
     set_type(et, "ELF executable");
     if fast {
         return;
@@ -597,7 +579,7 @@ fn process_elf(et: &mut ExifTool, head: &PStr, fast: bool) {
     let mut dir = DirInfo { data_pos: Some(0), dir_start: None, ..DirInfo::from_data(head.clone()) };
     et.process_directory(&mut dir, table("EXE::ELF"));
     // override file type if this is a library or object file
-    match et.raw_value("ObjectFileType").to_pstr().as_bytes() {
+    match et.raw_value("ObjectFileType").to_str().as_bytes() {
         b"1" => et.override_file_type("ELF object file", None, Some("O")),
         b"3" => et.override_file_type("ELF shared library", None, Some("SO")),
         _ => {}
@@ -623,8 +605,8 @@ fn process_library(et: &mut ExifTool, raf: &Raf) {
         }
         // check for extended archive (BSD variant)
         if let Some(c) = rx!(r"^#1/(\d+) *$").captures(&head[..16]) {
-            let len = c.pstr(1);
-            let len = Sv::from(len).to_num();
+            let len = c.str(1);
+            let len = Value::from(len).to_num();
             if len > 256.0 {
                 et.warn("Invalid extended archive name length");
                 break;
@@ -639,7 +621,7 @@ fn process_library(et: &mut ExifTool, raf: &Raf) {
         if digits == 0 {
             break; // make sure archive size is a number
         }
-        let size = Sv::from(&head[48..48 + digits]).to_int();
+        let size = Value::from(&head[48..48 + digits]).to_int();
         let Some(data) = raf.read_exact(28) else { break }; // read (possible) Mach header
         if extract_mach_tags(et, &data, false) {
             break; // try to extract tags
@@ -669,9 +651,4 @@ fn process_script(et: &mut ExifTool, head: &[u8]) -> i64 {
     };
     et.set_file_type_to(Some(&format!("{prog} script")), Some(&format!("text/x-{prog}")), Some(ext));
     1
-}
-
-crate::subs! { "Image::ExifTool::EXE" =>
-    Process ProcessEXE = process_exe;
-    Process ProcessCHM = process_chm;
 }

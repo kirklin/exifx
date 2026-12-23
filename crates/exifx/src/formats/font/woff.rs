@@ -3,18 +3,16 @@
 //! TrueType or OpenType font, and optional metadata in XML format.
 
 use super::{is_processed, process_table_entry};
+use crate::tables;
+use crate::codec::brotli::{unbro, MAX_LEN};
+use crate::codec::zlib::{Inflate, Status, Wrap};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, set_order, Order};
 use crate::engine::raf::Raf;
 use crate::engine::table::table;
-use crate::engine::ExifTool;
-use crate::perl::brotli::{unbro, MAX_LEN};
-use crate::perl::zlib::{Inflate, Status, Wrap};
-use crate::perl::{PStr, Sv};
-use crate::pdata;
+use crate::value::{Str, Value};
 
 /// Read WOFF2 255UInt16 integer (ref 8).
-///
-/// @perl Image::ExifTool::Font::Read255UInt16
 fn read_255_uint16(raf: &Raf) -> Option<i64> {
     let byte = || raf.read_exact(1).map(|b| i64::from(b[0]));
     match byte()? {
@@ -26,8 +24,6 @@ fn read_255_uint16(raf: &Raf) -> Option<i64> {
 }
 
 /// Read WOFF2 UIntBase128 integer (ref 8).
-///
-/// @perl Image::ExifTool::Font::ReadUIntBase128
 fn read_uint_base128(raf: &Raf) -> Option<i64> {
     let mut val = 0;
     for i in 0..5 {
@@ -44,9 +40,7 @@ fn read_uint_base128(raf: &Raf) -> Option<i64> {
 }
 
 /// Uncompress data.
-///
-/// @perl Image::ExifTool::Font::Uncompress
-fn uncompress(et: &mut ExifTool, data: &[u8]) -> Option<PStr> {
+fn uncompress(et: &mut ExifTool, data: &[u8]) -> Option<Str> {
     let (data, status) = Inflate::new(Wrap::Zlib).inflate_all(data);
     if status != Status::StreamEnd {
         et.warn("Error uncompressing metadata");
@@ -56,9 +50,7 @@ fn uncompress(et: &mut ExifTool, data: &[u8]) -> Option<PStr> {
 }
 
 /// Brotli uncompress data.
-///
-/// @perl Image::ExifTool::Font::Unbrotli
-fn unbrotli(et: &mut ExifTool, data: &[u8]) -> Option<PStr> {
+fn unbrotli(et: &mut ExifTool, data: &[u8]) -> Option<Str> {
     let Some(data) = unbro(data, MAX_LEN) else {
         et.warn("Error decoding metadata");
         et.warn("Try updating to IO::Uncompress::Brotli 0.004 or later");
@@ -68,8 +60,6 @@ fn unbrotli(et: &mut ExifTool, data: &[u8]) -> Option<PStr> {
 }
 
 /// Read information from WOFF/WOFF2 font files.
-///
-/// @perl Image::ExifTool::Font::ProcessWOFF
 pub fn process_woff(et: &mut ExifTool, raf: &Raf) -> i64 {
     let Some(head) = raf.read_at(0, 48) else { return 0 };
     let is_woff2 = match &head[..4] {
@@ -102,7 +92,7 @@ pub fn process_woff(et: &mut ExifTool, raf: &Raf) -> i64 {
         let data = if is_woff2 { unbrotli(et, &data) } else { uncompress(et, &data) };
         let Some(data) = data else { return 1 };
         // (we don't properly support XML structures)
-        let old_struct = std::mem::replace(&mut et.options.struct_, Sv::Int(0));
+        let old_struct = std::mem::replace(&mut et.options.struct_, Value::Int(0));
         et.handle_tag(main, "XML", data);
         et.options.struct_ = old_struct;
     }
@@ -142,7 +132,7 @@ fn read_woff_tables(et: &mut ExifTool, raf: &Raf, count: i64) -> Option<()> {
 
 /// An entry in the font table of a WOFF2 file.
 struct Woff2Entry {
-    tag: PStr,
+    tag: Str,
     len: i64,
     transformed: bool,
 }
@@ -150,8 +140,8 @@ struct Woff2Entry {
 impl Woff2Entry {
     fn read(raf: &Raf) -> Option<Woff2Entry> {
         let flags = raf.read_exact(1)?[0];
-        let tag = match pdata!("@Font.pm/knownTags").at(usize::from(flags & 0x3f)) {
-            Some(tag) => tag.to_pstr(),
+        let tag = match tables::font::KNOWN_TAGS.get(usize::from(flags & 0x3f)) {
+            Some(tag) => Str::from(*tag),
             None => raf.read_exact(4)?,
         };
         let mut len = read_uint_base128(raf)?;

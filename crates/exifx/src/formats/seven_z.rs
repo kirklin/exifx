@@ -4,14 +4,14 @@
 //!
 //! ExifTool never finishes reading some damaged files. Here, these are reported as corrupted.
 
+use crate::strf;
+use crate::codec::lzma::decode_raw;
+use crate::engine::ExifTool;
 use crate::engine::binary::get8s;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-use crate::perl::lzma::decode_raw;
-use crate::perl::{num, PStr, Sv};
-use crate::psprintf;
+use crate::value::{num, Str, Value};
 
 /// The compressed header is read in blocks of this size.
 const BLOCK_SIZE: i64 = 32768;
@@ -45,7 +45,6 @@ impl<'a> Reader<'a> {
         self.array::<1>(1)[0]
     }
 
-    /// @perl Image::ExifTool::7Z::ReadUInt32
     fn skip_uint32(&self) {
         self.raf.read(4); // (only used for checksums, which aren't verified)
     }
@@ -53,8 +52,6 @@ impl<'a> Reader<'a> {
     /// Read an integer with a variable size. The number of high bits that are set in the
     /// first byte is the number of bytes that follow, and the other bits are the highest
     /// part of the number.
-    ///
-    /// @perl Image::ExifTool::7Z::ReadUInt64
     fn uint64(&self) -> u64 {
         self.try_uint64().unwrap_or(0)
     }
@@ -82,7 +79,6 @@ impl<'a> Reader<'a> {
         num.unwrap_or(0)
     }
 
-    /// @perl Image::ExifTool::7Z::ReadRealUInt64
     fn real_uint64(&self) -> Option<u64> {
         self.raf.read(8)[..].try_into().ok().map(u64::from_le_bytes)
     }
@@ -100,8 +96,6 @@ impl<'a> Reader<'a> {
 
     /// Read a boolean value for each item. With `check_all`, there is a byte before which is
     /// set if all of them are true.
-    ///
-    /// @perl Image::ExifTool::7Z::ReadBoolean
     fn booleans(&self, count: i64, check_all: bool) -> Vec<bool> {
         let count = count.max(0) as usize;
         if check_all && self.byte() != 0 {
@@ -119,9 +113,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Read a null-terminated UTF-16 string.
-    ///
-    /// @perl Image::ExifTool::7Z::ReadUTF16
-    fn utf16(&self) -> PStr {
+    fn utf16(&self) -> Str {
         let mut val = Vec::new();
         for _ in 0..65536 {
             let ch = self.raf.read(2);
@@ -142,7 +134,7 @@ struct PackInfo {
 
 /// A compression method.
 struct Coder {
-    method: PStr,
+    method: Str,
     out_streams: i64,
 }
 
@@ -158,7 +150,6 @@ struct StreamsInfo {
     folders: Vec<Folder>,
 }
 
-/// @perl Image::ExifTool::7Z::ReadPackInfo
 fn read_pack_info(et: &ExifTool, r: &Reader) -> Result<PackInfo> {
     let pos = r.uint64();
     let count = r.shown_uint64(et, "Number Of Streams", "$numstreams", &[]);
@@ -183,8 +174,6 @@ fn read_pack_info(et: &ExifTool, r: &Reader) -> Result<PackInfo> {
     if id == 0 { Ok(PackInfo { pos, sizes }) } else { Err(Corrupted) }
 }
 
-/// @perl Image::ExifTool::7Z::ReadFolder
-// @perl Image::ExifTool::7Z::findInBinPair (not needed: the result isn't used)
 fn read_folder(et: &ExifTool, r: &Reader) -> Result<Folder> {
     let count = r.shown_uint64(et, "Number of coders", "$num_coders", &["numeric lt (<)"]);
     let mut coders = Vec::new();
@@ -217,7 +206,6 @@ fn read_folder(et: &ExifTool, r: &Reader) -> Result<Folder> {
     Ok(Folder { coders, unpack_sizes: Vec::new(), has_digest: false })
 }
 
-/// @perl Image::ExifTool::7Z::RetrieveCodersInfo
 fn retrieve_coders_info(et: &ExifTool, r: &Reader, folders: &mut [Folder]) -> Result<()> {
     // coders unpack size id expected
     if r.byte() != 0x0c {
@@ -252,7 +240,6 @@ fn check_end(et: &ExifTool, id: u8) -> Result<()> {
     Ok(())
 }
 
-/// @perl Image::ExifTool::7Z::ReadUnpackInfo
 fn read_unpack_info(et: &ExifTool, r: &Reader) -> Result<Vec<Folder>> {
     // folder id expected
     if r.byte() != 0x0b {
@@ -273,8 +260,6 @@ fn read_unpack_info(et: &ExifTool, r: &Reader) -> Result<Vec<Folder>> {
 }
 
 /// Read through the information about the files in the folders, which isn't used.
-///
-/// @perl Image::ExifTool::7Z::ReadSubstreamsInfo
 fn read_substreams_info(et: &ExifTool, r: &Reader, folders: &[Folder]) -> Result<()> {
     let mut id = r.byte();
     let mut streams = vec![1; folders.len()]; // number of files in the folders
@@ -312,7 +297,6 @@ fn read_substreams_info(et: &ExifTool, r: &Reader, folders: &[Folder]) -> Result
     if id == 0 { Ok(()) } else { Err(Corrupted) }
 }
 
-/// @perl Image::ExifTool::7Z::ReadStreamsInfo
 fn read_streams_info(et: &ExifTool, r: &Reader) -> Result<StreamsInfo> {
     let mut info = StreamsInfo { pack_info: None, folders: Vec::new() };
     let mut id = r.byte();
@@ -343,10 +327,6 @@ fn read_streams_info(et: &ExifTool, r: &Reader) -> Result<StreamsInfo> {
 /// one. All blocks are read here. As in ExifTool, the properties of the method are ignored:
 /// 7-Zip has always used the default values for headers. Anything but encryption is
 /// considered to be LZMA.
-///
-/// @perl Image::ExifTool::7Z::IsNativeCoder, Image::ExifTool::7Z::GetDecompressor
-/// @perl Image::ExifTool::7Z::ReadData, Image::ExifTool::7Z::Decompress_Internal
-/// @perl Image::ExifTool::7Z::Decompress
 fn decompress(et: &mut ExifTool, raf: &Raf, folder: &Folder, size: u64) -> Result<Vec<u8>> {
     if folder.coders.iter().any(|c| c.method.starts_with(b"\x06\xf1\x07\x01")) {
         et.warn("File is encrypted."); // (7zAES)
@@ -378,11 +358,10 @@ fn decompress(et: &mut ExifTool, raf: &Raf, folder: &Folder, size: u64) -> Resul
 /// A file in the archive.
 #[derive(Clone, Default)]
 struct File {
-    name: Sv,
-    modify_time: Sv,
+    name: Value,
+    modify_time: Value,
 }
 
-/// @perl Image::ExifTool::7Z::ReadTimes
 fn read_times(et: &mut ExifTool, r: &Reader, files: &mut [File]) {
     let defined = r.booleans(files.len() as i64, true);
     if r.byte() != 0 {
@@ -390,7 +369,7 @@ fn read_times(et: &mut ExifTool, r: &Reader, files: &mut [File]) {
         return;
     }
     for (file, is_defined) in files.iter_mut().zip(defined) {
-        file.modify_time = Sv::Undef;
+        file.modify_time = Value::Undef;
         if is_defined {
             let time = r.real_uint64();
             if time.is_none() {
@@ -403,8 +382,6 @@ fn read_times(et: &mut ExifTool, r: &Reader, files: &mut [File]) {
 }
 
 /// Read the properties of the files. `None` if there are too many.
-///
-/// @perl Image::ExifTool::7Z::ReadFilesInfo, Image::ExifTool::7Z::ReadName
 fn read_files_info(et: &mut ExifTool, r: &Reader) -> Option<Vec<File>> {
     let count = r.shown_uint64(et, "Number of files", "$numfiles", &["numeric gt (>)", "numeric lt (<)"]);
     if count > 100_000 {
@@ -441,7 +418,6 @@ fn read_files_info(et: &mut ExifTool, r: &Reader) -> Option<Vec<File>> {
                 read_times(et, &data, &mut files);
             }
             // attributes (not used, but because of a mistake a byte after them is skipped)
-            // @perl Image::ExifTool::7Z::ReadAttributes (not needed)
             21 => {
                 et.vprint(0, "File attributes detected.\n");
                 r.byte();
@@ -453,8 +429,6 @@ fn read_files_info(et: &mut ExifTool, r: &Reader) -> Option<Vec<File>> {
 }
 
 /// Returns the files, or `None` if there is no information about them.
-///
-/// @perl Image::ExifTool::7Z::ExtractHeaderInfo
 fn extract_header_info(et: &mut ExifTool, r: &Reader) -> Result<Option<Vec<File>>> {
     let mut id = r.byte();
     let mut files = None;
@@ -474,16 +448,15 @@ fn extract_header_info(et: &mut ExifTool, r: &Reader) -> Result<Option<Vec<File>
     Ok(files)
 }
 
-/// @perl Image::ExifTool::7Z::DisplayFiles
 fn display_files(et: &mut ExifTool, files: Vec<File>) {
     let table = table("ZIP::RAR5");
     let count = files.len();
     for (i, file) in files.into_iter().enumerate() {
-        et.doc_num = Sv::from(i + 1);
+        et.doc_num = Value::from(i + 1);
         et.handle_tag(table, "ModifyDate", file.modify_time);
         et.handle_tag(table, "ArchivedFileName", file.name);
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     if count > 1 && !et.options.duplicates.truthy() {
         et.warn_minor(format!("Use the Duplicates option to extract tags for all {count} files"), 1);
     }
@@ -504,16 +477,14 @@ fn read_encoded_header(et: &mut ExifTool, raf: &Raf) -> Result<Option<Vec<u8>>> 
 }
 
 /// Extract information from a 7z file.
-///
-/// @perl Image::ExifTool::7Z::Process7Z
-fn process_7z(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_7z(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     if raf.read(6)[..] != *b"7z\xbc\xaf\x27\x1c" {
         return 0;
     }
     et.set_file_type();
     let version = raf.read(2);
-    let version = psprintf!("7z v%d.%.2d", get8s(&version, 0), get8s(&version, 1));
+    let version = strf!("7z v%d.%.2d", get8s(&version, 0), get8s(&version, 1));
     et.handle_tag(table("ZIP::RAR5"), "FileVersion", version);
     raf.seek(4, 1); // skip Start Header CRC
 
@@ -564,8 +535,4 @@ fn process_7z(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         }
     }
     1
-}
-
-crate::subs! { "Image::ExifTool::7Z" =>
-    Process Process7Z = process_7z;
 }

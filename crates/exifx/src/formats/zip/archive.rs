@@ -5,12 +5,12 @@
 //! the same for damaged files, because they decide between two ways of reading a file. This
 //! includes some odd behaviour, like values of a member that change when it is extracted.
 
+use crate::codec::zlib::{crc32, Inflate, Status, Wrap};
 use crate::engine::binary::{le16, le32};
 use crate::engine::raf::Raf;
-use crate::perl::regex::Regex;
-use crate::perl::utf8::decode_char;
-use crate::perl::zlib::{crc32, Inflate, Status, Wrap};
-use crate::perl::PStr;
+use crate::regex::Regex;
+use crate::unicode::utf8::decode_char;
+use crate::value::Str;
 
 const LOCAL_FILE: i64 = 0x0403_4b50;
 const CENTRAL_FILE: i64 = 0x0201_4b50;
@@ -86,7 +86,7 @@ impl Handle {
     }
 
     /// Read up to `n` bytes.
-    fn read(&self, n: i64) -> PStr {
+    fn read(&self, n: i64) -> Str {
         /// Don't create more zeros than this for damaged files.
         const MAX_ZEROS: i64 = 0x400_0000;
         let start = self.tell();
@@ -102,7 +102,7 @@ impl Handle {
         data.into()
     }
 
-    fn read_exact(&self, n: i64) -> Result<PStr> {
+    fn read_exact(&self, n: i64) -> Result<Str> {
         let data = self.read(n);
         if data.len() as i64 == n { Ok(data) } else { Err(Failure::Io) }
     }
@@ -141,8 +141,8 @@ pub struct Member {
     pub crc32: i64,
     pub compressed_size: u64,
     pub uncompressed_size: u64,
-    pub comment: PStr,
-    name: PStr,
+    pub comment: Str,
+    name: Str,
     is_dir: bool,
     /// Checksum according to the central directory.
     central_crc32: i64,
@@ -162,7 +162,7 @@ pub struct Zip {
     file: Handle,
     members: Vec<Member>,
     /// Comment of the archive (may be empty).
-    pub comment: PStr,
+    pub comment: Str,
 }
 
 impl Zip {
@@ -172,7 +172,7 @@ impl Zip {
     }
 
     /// Read the directory of an archive in memory.
-    pub fn from_data(data: impl Into<PStr>) -> Result<Zip> {
+    pub fn from_data(data: impl Into<Str>) -> Result<Zip> {
         let data = data.into();
         let len = data.len() as i64;
         Zip::open(Handle { raf: Raf::from_data(data), mem_len: Some(len) })
@@ -224,19 +224,19 @@ impl Zip {
         &self.members
     }
 
-    /// `$zip->memberNamed($name)`: index of the first file with this name.
+    /// `memberNamed`: index of the first file with this name.
     pub fn member_named(&self, name: impl AsRef<[u8]>) -> Option<usize> {
-        let name = PStr::from(name.as_ref());
+        let name = Str::from(name.as_ref());
         self.members.iter().position(|m| m.name == name)
     }
 
-    /// `$zip->membersMatching($pattern)`: indices of the files whose names match.
+    /// `membersMatching`: indices of the files whose names match.
     pub fn members_matching(&self, pattern: &Regex) -> Vec<usize> {
         (0..self.len()).filter(|&i| pattern.is_match(&self.members[i].name)).collect()
     }
 
-    /// `$zip->contents($member)`: extract a file.
-    pub fn contents(&mut self, index: usize) -> Result<PStr> {
+    /// `contents`: extract a file.
+    pub fn contents(&mut self, index: usize) -> Result<Str> {
         let member = self.members.get_mut(index).ok_or(Failure::Error)?;
         member.contents(&mut self.file)
     }
@@ -249,7 +249,7 @@ struct EndRecord {
     zip64: bool,
     dir_size: u64,
     dir_offset: u64,
-    comment: PStr,
+    comment: Str,
 }
 
 impl EndRecord {
@@ -260,14 +260,14 @@ impl EndRecord {
         let d = file.read_exact(END_LEN)?;
         let mut end = match zip64 {
             Some((pos, dir_size, dir_offset)) => {
-                EndRecord { pos, zip64: true, dir_size, dir_offset, comment: PStr::EMPTY }
+                EndRecord { pos, zip64: true, dir_size, dir_offset, comment: Str::EMPTY }
             }
             None => EndRecord {
                 pos,
                 zip64: false,
                 dir_size: le32u(&d, 8),
                 dir_offset: le32u(&d, 12),
-                comment: PStr::EMPTY,
+                comment: Str::EMPTY,
             },
         };
         let is_marker = (0..4).any(|i| le16(&d, 2 * i) == 0xffff) || [8, 12].iter().any(|&i| le32(&d, i) == 0xffff_ffff);
@@ -333,10 +333,10 @@ impl EndRecord {
 }
 
 impl Member {
-    /// `$member->fileName()`
+    /// `fileName`
     ///
     /// Names in UTF-8 are given in Latin-1 if possible, as Perl prints them.
-    pub fn name(&self) -> &PStr {
+    pub fn name(&self) -> &Str {
         &self.name
     }
 
@@ -454,7 +454,7 @@ impl Member {
         Ok(())
     }
 
-    /// `$member->desiredCompressionMethod($method)`: returns the old one.
+    /// `desiredCompressionMethod`: returns the old one.
     fn set_desired(&mut self, method: i64) -> i64 {
         if method == STORED && self.uncompressed_size == 0 {
             self.bit_flag &= !HAS_DESCRIPTOR;
@@ -462,9 +462,9 @@ impl Member {
         std::mem::replace(&mut self.desired, method)
     }
 
-    fn contents(&mut self, file: &mut Handle) -> Result<PStr> {
+    fn contents(&mut self, file: &mut Handle) -> Result<Str> {
         if self.is_dir {
-            return Ok(PStr::EMPTY);
+            return Ok(Str::EMPTY);
         }
         let old = self.set_desired(STORED);
         let size = self.rewind(file)?;
@@ -489,9 +489,9 @@ impl Member {
         Ok(to_i64(size))
     }
 
-    fn read_data(&mut self, file: &Handle, size: i64) -> Result<PStr> {
+    fn read_data(&mut self, file: &Handle, size: i64) -> Result<Str> {
         if size == 0 {
-            return Ok(PStr::EMPTY);
+            return Ok(Str::EMPTY);
         }
         let mut data = file.read(size);
         if data.is_empty() {
@@ -500,7 +500,7 @@ impl Member {
         let complete = if data.len() as i64 == size { Ok(()) } else { Err(Failure::Io) };
         // there is no password for encrypted files, so nothing is left of the data
         if self.bit_flag & ENCRYPTED != 0 && data.truthy() {
-            data = PStr::EMPTY;
+            data = Str::EMPTY;
         }
         if self.method == STORED {
             self.crc32 = crc32(&data, self.crc32 as u32).into();
@@ -556,7 +556,7 @@ fn zip64_extra(extra: &[u8], fields: &mut [u64]) -> Result<bool> {
 }
 
 /// Replace backslashes, and slashes that are repeated, by one slash (`y{\\/}{/}s`).
-fn slashes(name: &[u8]) -> PStr {
+fn slashes(name: &[u8]) -> Str {
     let mut out = Vec::with_capacity(name.len());
     let mut last = false;
     for &b in name {
@@ -570,7 +570,7 @@ fn slashes(name: &[u8]) -> PStr {
 }
 
 /// `Encode::decode_utf8($name)`
-fn decode_utf8(name: &[u8]) -> PStr {
+fn decode_utf8(name: &[u8]) -> Str {
     let mut out = Vec::with_capacity(name.len());
     let mut pos = 0;
     while pos < name.len() {
@@ -581,7 +581,7 @@ fn decode_utf8(name: &[u8]) -> PStr {
         }
         pos += n.max(1);
     }
-    PStr::utf8(out)
+    Str::utf8(out)
 }
 
 #[cfg(test)]
@@ -592,7 +592,7 @@ mod tests {
     fn names() {
         assert_eq!(slashes(br"a\\b/\c//d/"), "a/b/c/d/");
         assert_eq!(decode_utf8(b"a/b"), "a/b");
-        assert_eq!(decode_utf8("caf\u{e9}".as_bytes()), PStr::from(b"caf\xe9"));
+        assert_eq!(decode_utf8("caf\u{e9}".as_bytes()), Str::from(b"caf\xe9"));
         let name = decode_utf8("\u{e9}\u{4e2d}".as_bytes());
         assert_eq!((name.is_utf8(), name.to_text()), (true, "\u{e9}\u{4e2d}".into()));
         // (compared with Perl)
