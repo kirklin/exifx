@@ -1,0 +1,92 @@
+name: Release
+
+# A tag such as v0.1.0 builds the programs for all systems and publishes them. When this is started by hand, they are
+# only built, and can be downloaded from the page of the run.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build for ${{ matrix.target }}
+    strategy:
+      matrix:
+        include:
+          # (an old version of Linux, because the programs need its version of glibc or a later one)
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, run: true }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, run: true }
+          - { target: aarch64-apple-darwin, os: macos-latest, run: true }
+          - { target: x86_64-apple-darwin, os: macos-latest, run: false }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, run: true }
+          - { target: aarch64-pc-windows-msvc, os: windows-latest, run: false }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag is the version of the package
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, but the version of the package is $version"
+            exit 1
+          fi
+          echo "NAME=exifx-v$version-$TARGET" >> "$GITHUB_ENV"
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          rustup default stable
+      - name: Build
+        env:
+          # (programs for Windows that don't need the Visual C++ runtime)
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+          CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked --bins --target "$TARGET"
+      - name: Try the program
+        if: matrix.run
+        run: |
+          "target/$TARGET/release/exifx" -ver
+          "target/$TARGET/release/exifx" -G -Make -Model -ImageSize tests/images/ExifTool.jpg | tee result.txt
+          grep -q "Canon PowerShot A5" result.txt
+      - name: Pack
+        run: |
+          exe=; case "$TARGET" in *windows*) exe=.exe ;; esac
+          mkdir "$NAME"
+          cp "target/$TARGET/release/exifx$exe" "target/$TARGET/release/build_geolocation$exe" "$NAME"
+          cp -r README.md LICENSE NOTICE docs/exifx.1 arg_files fmt_files "$NAME"
+          if [ -n "$exe" ]; then 7z a "$NAME.zip" "$NAME"; else tar -czf "$NAME.tar.gz" "$NAME"; fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}
+          path: ${{ env.NAME }}.*
+          if-no-files-found: error
+
+  release:
+    name: Publish
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: exifx-*
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum exifx-* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" exifx-* SHA256SUMS --verify-tag --title "exifx $GITHUB_REF_NAME" --generate-notes
