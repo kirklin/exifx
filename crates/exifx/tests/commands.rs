@@ -141,6 +141,11 @@ fn without_times(d: &[u8]) -> Vec<u8> {
     times.replace_all(d, |_| "D".into()).map_or_else(|| d.to_vec(), |s| s.to_vec())
 }
 
+/// Remove an attribute that macOS adds to files if they are made by some programs, such as a terminal, but not by others.
+fn without_provenance(d: &[u8]) -> Vec<u8> {
+    d.split_inclusive(|b| *b == b'\n').filter(|line| !line.starts_with(b"X Attr Provenance ")).collect::<Vec<_>>().concat()
+}
+
 fn checksum(d: &[u8]) -> String {
     let mut text = String::new();
     for b in &Md5::digest(d)[..6] {
@@ -385,7 +390,7 @@ impl Test<'_> {
             self.fail("status", r.status.to_string().as_bytes());
         }
         for (what, result, expected) in [("output", &r.out, text(1)), ("errors", &r.err, text(2))] {
-            let result = self.without_paths(result);
+            let result = without_provenance(&self.without_paths(result));
             if !is_expected(&result, &expected) {
                 self.fail(what, &result);
             }

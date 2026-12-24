@@ -20445,7 +20445,7 @@ cd home/manual/dir1/7
 cd home/manual/dir1/7
 > 0 c8e73071812c - -api Validate=1 a.jpg image1.jpg --system:all
 cd home/manual/dir1/7
-> 0 b390a5c26b77 - -api XAttrTags=1 a.jpg image1.jpg --system:all
+> 0 e84606d2a2c6 - -api XAttrTags=1 a.jpg image1.jpg --system:all
 cd home/manual/dir1/7
 > 0 6b27e88f565a - -api Composite=0 a.jpg image1.jpg --system:all
 cd home/manual/dir1/7
