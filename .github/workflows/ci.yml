@@ -27,7 +27,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON((startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch')
-          && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+          && '["ubuntu-latest", "windows-latest", "macos-26-intel"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:

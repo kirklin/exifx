@@ -22,8 +22,9 @@ jobs:
           # (an old version of Linux, because the programs need its version of glibc or a later one)
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, run: true }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, run: true }
-          - { target: aarch64-apple-darwin, os: macos-latest, run: true }
-          - { target: x86_64-apple-darwin, os: macos-latest, run: false }
+          # (there are often no free machines with Apple silicon, and then the job is canceled)
+          - { target: aarch64-apple-darwin, os: macos-26-intel, run: false }
+          - { target: x86_64-apple-darwin, os: macos-26-intel, run: true }
           - { target: x86_64-pc-windows-msvc, os: windows-latest, run: true }
           - { target: aarch64-pc-windows-msvc, os: windows-latest, run: false }
     runs-on: ${{ matrix.os }}
