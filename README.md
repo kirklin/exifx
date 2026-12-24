@@ -84,9 +84,9 @@ ExifTool and exifx were run with the same arguments, and the results compared by
 | Output for the test images of ExifTool with 97 sets of options | 17,089 | 17,089 |
 | Tags in 7,121 photos of real cameras | 1,688,202 | 1,688,202 |
 | Changes of tags in these photos | 149,495 | 149,495 |
-| New values for each writable tag | 724,796 | 724,796 |
+| New values for each writable tag | 724,478 | 724,478 |
 | Changes in each type of file | 120,036 | 120,036 |
-| Options for writing, and tags from files | 5,620 | 5,620 |
+| Options for writing, and tags from files | 5,621 | 5,621 |
 | Formulas of all tags, with valid and invalid values | 1,357,392 | 1,355,267 |
 | Tags in 28,527 damaged files | 28,527 | 28,497 |
 
