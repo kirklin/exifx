@@ -12,6 +12,7 @@ use crate::engine::out::OutFile;
 use crate::sys::stat::Stat;
 use crate::sys::system::is_windows;
 use crate::value::{Str, Value};
+use rustc_hash::FxHashSet;
 use std::io::Read;
 
 /// What happened to a file, for the lists of the `-efile` option.
@@ -83,7 +84,7 @@ impl Command {
             self.multi_file = true;
             self.valid_file = true;
             let topic = self.topic.take(); // (local $_)
-            self.scan_dir(et, file, list);
+            self.scan_dir(et, file, list, &mut FxHashSet::default());
             self.topic.replace(topic);
         } else if self.filter_flag != 0 && self.accept_file(file) == Accept::No {
             if et.exists(file, false) {
@@ -133,8 +134,19 @@ impl Command {
         }
     }
 
-    /// Process the files in a directory, or only list them.
-    fn scan_dir(&mut self, et: &mut ExifTool, dir: &Str, mut list: Option<&mut Vec<Str>>) {
+    /// Process the files in a directory, or only list them. `done` has the numbers of the directories that were
+    /// processed already.
+    fn scan_dir(
+        &mut self,
+        et: &mut ExifTool,
+        dir: &Str,
+        mut list: Option<&mut Vec<Str>>,
+        done: &mut FxHashSet<(i64, i64)>,
+    ) {
+        if file_id(dir).is_some_and(|id| !done.insert(id)) {
+            self.warning(et, cat!["Skipping directory cycle - ", dir, "\n"]);
+            return;
+        }
         let charset = et.option("CharsetFileName");
         let mut dir = dir.clone();
         // recode as UTF-8 if necessary
@@ -167,7 +179,7 @@ impl Command {
                 if skip || self.is_ignored_dir(&file, &full) {
                     continue;
                 }
-                self.scan_dir(et, &full, list.as_deref_mut());
+                self.scan_dir(et, &full, list.as_deref_mut(), done);
                 if self.end {
                     break;
                 }
