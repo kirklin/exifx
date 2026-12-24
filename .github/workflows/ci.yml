@@ -45,7 +45,10 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Clippy
         run: cargo clippy --all-targets -- --deny warnings
+      # Optimization at link time would be repeated for each of the test programs, which takes 20 minutes.
       - name: Test
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
         run: cargo test --release --no-fail-fast
 
   minimum-version:
