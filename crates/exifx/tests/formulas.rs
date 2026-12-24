@@ -47,6 +47,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::rc::Rc;
 
+/// Does the system know the time zone "America/Toronto" of the recorded results? Windows has other names for them.
+const HAS_TIME_ZONES: bool = !cfg!(windows);
+
 /// What is known about the file, and options.
 type State = Rc<Vec<(String, Value)>>;
 
@@ -71,7 +74,7 @@ struct Runner<'a> {
 #[test]
 fn formulas() {
     // SAFETY: there are no other threads yet
-    unsafe { std::env::set_var("TZ", "America/Toronto") };
+    unsafe { std::env::set_var("TZ", if HAS_TIME_ZONES { "America/Toronto" } else { "UTC" }) };
     let all = inflate(&fs::read(tests_dir().join("formulas.z")).unwrap(), Wrap::Zlib).unwrap();
     let size = u64::from_le_bytes(all[..8].try_into().unwrap()) as usize;
     let text = std::str::from_utf8(&all[8..8 + size]).unwrap();
@@ -101,6 +104,13 @@ fn formulas() {
 /// the group 0 is "wheel", but it is "root" on Linux.
 fn depends_on_system(name: &str) -> bool {
     !cfg!(target_os = "macos") && matches!(name, "Extra::FileUserID" | "Extra::FileGroupID")
+}
+
+/// Do these recorded results depend on the time zone? They have the difference to UTC, or seconds since 1970.
+fn depends_on_time_zone(state: Option<&State>, results: &[&str]) -> bool {
+    let zones = ["-05:00", "-04:00", "-05:18", "-0500", "-0400", "-0517"];
+    results.iter().any(|r| zones.iter().any(|z| r.contains(z)))
+        || state.is_some_and(|s| s.iter().any(|(name, v)| name == "!DateFormat" && out(v) == "s%s"))
 }
 
 /// Run a part of the tests: descriptions of the failures, the number of tests, and the text with the new results.
@@ -136,6 +146,9 @@ fn run(part: &str, file: &Str, data: &Str) -> (Vec<String>, usize, String) {
         };
         let name = if f[0] == "B" { r.table_name.clone() } else { r.full_name() };
         if !is_wanted(&name) || depends_on_system(&name) {
+            continue;
+        }
+        if !HAS_TIME_ZONES && depends_on_time_zone(r.states.get(f[1]), &f[inputs..]) {
             continue;
         }
         count += 1;

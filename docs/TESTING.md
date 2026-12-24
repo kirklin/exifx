@@ -28,7 +28,8 @@ EXIFX_TEST=Canon::ShotInfo cargo test --test formulas
 ```
 
 `commands` only runs on macOS, where the results were recorded: they contain dates and attributes of files that other
-systems don't have. All other tests run on Linux and Windows, too.
+systems don't have. All other tests run on Linux and Windows, too. `formulas` leaves out a few results there: names of
+users and groups, and on Windows, which doesn't know the time zone of the recorded results, those that depend on it.
 
 ## If a result is different
 
