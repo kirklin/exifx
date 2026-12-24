@@ -1505,7 +1505,8 @@ impl Atoms {
             } else {
                 let place = format!("offset 0x{:x} ({} bytes)", t.start, t.len);
                 et.warn_minor(format!("Copying {} trailer from {place}", t.name), 1);
-                if crate::write::writer::copy_block(raf, out, t.len).is_err() {
+                // (the length is negative if another trailer starts before this one)
+                if t.len < 0 || crate::write::writer::copy_block(raf, out, t.len).is_err() {
                     et.error(format!("Error copying {} trailer", t.name));
                     return false;
                 }

@@ -75,16 +75,9 @@ pub struct Trailer {
     pub next: Option<Box<Trailer>>,
 }
 
-/// ExifTool 13.70 doesn't find any trailers here, because it returns if their length (which
-/// isn't known yet) is zero. Set this when that has been changed.
-const FIND_TRAILERS: bool = false;
-
 /// Identify the trailers at the end of a file. Returns the first one, or a message if there
 /// is a problem. The file position doesn't change.
 pub fn identify_trailers(raf: &Raf) -> Result<Option<Box<Trailer>>, &'static str> {
-    if !FIND_TRAILERS {
-        return Ok(None);
-    }
     let pos = raf.tell();
     let mut first = None;
     let mut offset = 0; // positive offset back from end of file
@@ -106,6 +99,9 @@ pub fn identify_trailers(raf: &Raf) -> Result<Option<Box<Trailer>>, &'static str
         } else {
             break;
         };
+        if len == 0 {
+            break;
+        }
         first = Some(Box::new(Trailer { name, start: raf.tell() - len, len, next: first }));
         offset += len;
     }
