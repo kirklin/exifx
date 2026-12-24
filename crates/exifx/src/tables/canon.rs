@@ -464,6 +464,7 @@ pub static CANON_LENS_TYPES: Lookup = Lookup {
         ("4143.1", "Tamron 18-200mm f/3.5-6.3 Di III VC"),
         ("42.1", "Tamron AF 28-300mm f/3.5-6.3 XR Di VC LD Aspherical [IF] Macro (A20)"),
         ("4208.1", "Sigma 30mm F1.4 DC DN | C"),
+        ("4208.2", "Sigma 16mm F1.4 DC DN | C"),
         ("47.1", "Zeiss Milvus 50mm f/2 Makro"),
         ("47.2", "Zeiss Milvus 135mm f/2 ZE"),
         ("491.1", "Tamron SP 70-200mm f/2.8 Di VC USD G2 (A025)"),

@@ -539,6 +539,10 @@ pub static MAIN: TableDef = TableDef {
             PrintConv(|v, _| if v > 0 { cat!["+", v] } else { v.clone() }),
             PrintConvInv(|v, _| v + 0),
         ]),
+        tag(0x104a, "SmoothSkinEffect", &[
+            Writable("int32s"),
+            PrintMap(&[(0, "Off"), (32, "Weak"), (64, "Strong")]),
+        ]),
         tag(0x104b, "BWMagentaGreen", &[
             Format("int8s"),
             PrintConv(|v, _| if v > 0 { cat!["+", v] } else { v.clone() }),
@@ -759,6 +763,8 @@ pub static MAIN: TableDef = TableDef {
         tag(0x144b, "WBGreen", &[Writable("int16u")]),
         tag(0x144c, "WBBlue", &[Writable("int16u")]),
         tag(0x144d, "RollAngle", &[Writable("rational64s")]),
+        tag(0x1457, "AreaOptimalDRange", &[Writable("int16u"), PrintMap(&[(0, "Off"), (32, "On")])]),
+        tag(0x1458, "AreaOptimalDRangeNight", &[Writable("int16u"), PrintMap(&[(0, "Off"), (64, "On")])]),
         tag(0x1459, "IQPriorityNoiseReduction", &[Writable("int8u"), PrintMap(&[(0, "Off"), (1, "On")])]),
         tag(0x3803, "VideoRecordingMode", &[
             Group2("Video"),

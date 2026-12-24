@@ -27,6 +27,19 @@ pub static DISABLE_ENABLE: Names = &[(0, "Disable"), (1, "Enable")];
 
 pub static ENABLE_DISABLE: Names = &[(0, "Enable"), (1, "Disable")];
 
+/// Names of the bits of UsableShootingModes.
+static SHOOTING_MODES: Names = &[
+    (0, "P"),
+    (1, "Tv"),
+    (2, "Av"),
+    (3, "M"),
+    (4, "Bulb"),
+    (5, "C1"),
+    (6, "C2"),
+    (7, "C3"),
+    (8, "Fv"),
+];
+
 /// Custom functions for 10D.
 pub static FUNCTIONS_10D: TableDef = TableDef {
     groups: ["MakerNotes", "", "Camera"],
@@ -319,12 +332,12 @@ pub static FUNCTIONS2: TableDef = TableDef {
             info("UsableShootingModes", &[
                 DataCondition(|cx| cx.count == 1),
                 Count(1),
-                PrintConv(|v, _| sprintf!("Flags 0x%x", v)),
+                PrintBits(SHOOTING_MODES),
                 PrintConvInv(usable_shooting_modes_print_inv),
             ]),
             info("UsableShootingModes", &[
                 Count(2),
-                PrintConvs(&[Conv::Map(DISABLE_ENABLE), Conv::Func(|v, _| sprintf!("Flags 0x%x", v))]),
+                PrintConvs(&[Conv::Map(DISABLE_ENABLE), Conv::Bits(SHOOTING_MODES)]),
                 PrintConvInvs(&[Conv::None, Conv::Func(usable_shooting_modes_print_inv)]),
             ]),
         ]),
