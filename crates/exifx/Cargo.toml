@@ -11,6 +11,8 @@ readme = "../../README.md"
 keywords = ["exif", "metadata", "xmp", "iptc", "exiftool"]
 categories = ["command-line-utilities", "multimedia::images", "parser-implementations"]
 default-run = "exifx"
+# (the tests need the images and recorded results in the directory tests of the repository)
+exclude = ["tests"]
 
 [lib]
 name = "exifx"

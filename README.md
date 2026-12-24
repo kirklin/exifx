@@ -19,7 +19,7 @@ exifx -gps:all= -o clean/ dir                         # copies without the posit
 What works with `exiftool` works with `exifx`, too: conditions with `-if`, formats with `-p`, argument files,
 `-stay_open`. Programs that use ExifTool can start `exifx` instead of it. The exception is what needs Perl:
 configuration files, and expressions that are complete programs. These and a few small differences are
-[listed here](docs/DIFFERENCES.md).
+[listed here](https://github.com/kirklin/exifx/blob/main/docs/DIFFERENCES.md).
 
 ## Installation
 
@@ -30,26 +30,27 @@ to be allowed once with `xattr -d com.apple.quarantine exifx`.
 With [Rust](https://rustup.rs/) 1.90 or later, exifx can also be built from the source:
 
 ```sh
-cargo install --git https://github.com/kirklin/exifx exifx
+cargo install exifx
 ```
 
 `exifx.1` is the manual page.
 
 ## Documentation
 
-The [manual](crates/exifx/data/manual.txt) describes all options, with many examples. It is also what `exifx` shows
+The [manual](https://github.com/kirklin/exifx/blob/main/crates/exifx/data/manual.txt) describes all options, with many examples. It is also what `exifx` shows
 when it is run without a file name. The directories `arg_files` and `fmt_files` have files that can be used with
 the options `-@` and `-p`.
 
 The pages of [exiftool.org](https://exiftool.org/) about [tag names](https://exiftool.org/TagNames/),
 geotagging, structured information and so on are valid for exifx, too.
 
-`build_geolocation` makes a larger or smaller [database of cities](docs/GEOLOCATION.md) for the Geolocation option.
+`build_geolocation` makes a larger or smaller [database of cities](https://github.com/kirklin/exifx/blob/main/docs/GEOLOCATION.md) for the Geolocation option.
 
 ## In your own programs
 
 exifx is also a library for Rust. Its functions have the names of those of the
-[Perl library](https://exiftool.org/ExifTool.html), and `cargo doc --open` shows the documentation.
+[Perl library](https://exiftool.org/ExifTool.html). `cargo add exifx` adds it to a program, and
+[docs.rs](https://docs.rs/exifx) has the documentation.
 
 ```rust
 use exifx::ExifTool;
@@ -72,7 +73,7 @@ et.set_new_value("Artist", "Ada Lovelace", &SetOpts::default());
 et.write_info(Some("photo.jpg".into()), Dest::Overwrite, None);
 ```
 
-There are [example programs](crates/exifx/examples) for groups, copying tags, renaming files and more.
+There are [example programs](https://github.com/kirklin/exifx/tree/main/crates/exifx/examples) for groups, copying tags, renaming files and more.
 
 ## How it is tested
 
@@ -90,19 +91,19 @@ ExifTool and exifx were run with the same arguments, and the results compared by
 | Tags in 28,527 damaged files | 28,527 | 28,497 |
 
 The names of variables in messages are ignored for the formulas. What is still different are formulas with values that
-don't occur in files, and damaged files that stop ExifTool or have random results. [Differences](docs/DIFFERENCES.md) lists them.
+don't occur in files, and damaged files that stop ExifTool or have random results. [Differences](https://github.com/kirklin/exifx/blob/main/docs/DIFFERENCES.md) lists them.
 
 A part of these results is stored in this repository, so `cargo test` compares them again after each change, without
-ExifTool. [Testing](docs/TESTING.md) describes how this works.
+ExifTool. [Testing](https://github.com/kirklin/exifx/blob/main/docs/TESTING.md) describes how this works.
 
 ## Development
 
-- [How exifx is built](docs/ARCHITECTURE.md)
-- [Adding tags, and moving to a new version of ExifTool](docs/PORTING.md)
-- [Testing](docs/TESTING.md)
-- [Differences to ExifTool](docs/DIFFERENCES.md)
+- [How exifx is built](https://github.com/kirklin/exifx/blob/main/docs/ARCHITECTURE.md)
+- [Adding tags, and moving to a new version of ExifTool](https://github.com/kirklin/exifx/blob/main/docs/PORTING.md)
+- [Testing](https://github.com/kirklin/exifx/blob/main/docs/TESTING.md)
+- [Differences to ExifTool](https://github.com/kirklin/exifx/blob/main/docs/DIFFERENCES.md)
 
 ## License
 
-[GPL-3.0-or-later](LICENSE). See [NOTICE](NOTICE) for the parts that come from ExifTool. exifx is an
+[GPL-3.0-or-later](https://github.com/kirklin/exifx/blob/main/LICENSE). See [NOTICE](https://github.com/kirklin/exifx/blob/main/NOTICE) for the parts that come from ExifTool. exifx is an
 independent project, and not affiliated with ExifTool or its author.
