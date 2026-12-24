@@ -97,6 +97,12 @@ fn formulas() {
     report(&failures, count);
 }
 
+/// Do the results depend on the names of users and groups in this system? They were recorded on macOS, where for example
+/// the group 0 is "wheel", but it is "root" on Linux.
+fn depends_on_system(name: &str) -> bool {
+    !cfg!(target_os = "macos") && matches!(name, "Extra::FileUserID" | "Extra::FileGroupID")
+}
+
 /// Run a part of the tests: descriptions of the failures, the number of tests, and the text with the new results.
 fn run(part: &str, file: &Str, data: &Str) -> (Vec<String>, usize, String) {
     let mut r = Runner {
@@ -129,7 +135,7 @@ fn run(part: &str, file: &Str, data: &Str) -> (Vec<String>, usize, String) {
             }
         };
         let name = if f[0] == "B" { r.table_name.clone() } else { r.full_name() };
-        if !is_wanted(&name) {
+        if !is_wanted(&name) || depends_on_system(&name) {
             continue;
         }
         count += 1;
