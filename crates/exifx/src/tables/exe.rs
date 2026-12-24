@@ -2,7 +2,7 @@
 //! Read meta information of various executable file formats.
 
 use super::print_date;
-use super::def::{key, tag, Data, Lookup, Names, TableDef};
+use super::def::{choice, id, info, key, tag, Data, Lookup, Names, TableDef};
 use super::def::Attr::*;
 use crate::value::*;
 
@@ -176,13 +176,17 @@ pub static CHM: TableDef = TableDef {
 pub static DEBUG_NB10: TableDef = TableDef {
     groups: ["", "", "Other"],
     tags: &[
-        tag(0, "PDBModifyDate", &[
-            Group0("EXE"),
-            Group1("EXE"),
-            Group2("Time"),
-            Format("int32u"),
-            ValueConv(|v, _| unix_time(v, true)),
-            PrintConv(print_date),
+        choice(id(0), &[
+            info("PDBModifyDate", &[
+                Condition(|cx| !cx.get("ImageTypeRepro").truthy()),
+                Group0("EXE"),
+                Group1("EXE"),
+                Group2("Time"),
+                Format("int32u"),
+                ValueConv(|v, _| unix_time(v, true)),
+                PrintConv(print_date),
+            ]),
+            info("PDBModifyDate", &[PrintConv(|v, _| sprintf!("0x%.8x", v))]), // (this is only one byte)
         ]),
         tag(8, "PDBCreateDate", &[
             Group0("EXE"),
@@ -202,13 +206,17 @@ pub static DEBUG_NB10: TableDef = TableDef {
 pub static DEBUG_RSDS: TableDef = TableDef {
     groups: ["", "", "Other"],
     tags: &[
-        tag(0, "PDBModifyDate", &[
-            Group0("EXE"),
-            Group1("EXE"),
-            Group2("Time"),
-            Format("int32u"),
-            ValueConv(|v, _| unix_time(v, true)),
-            PrintConv(print_date),
+        choice(id(0), &[
+            info("PDBModifyDate", &[
+                Condition(|cx| !cx.get("ImageTypeRepro").truthy()),
+                Group0("EXE"),
+                Group1("EXE"),
+                Group2("Time"),
+                Format("int32u"),
+                ValueConv(|v, _| unix_time(v, true)),
+                PrintConv(print_date),
+            ]),
+            info("PDBModifyDate", &[PrintConv(|v, _| sprintf!("0x%.8x", v))]), // (this is only one byte)
         ]),
         tag(20, "PDBAge", &[Format("int32u")]),
         tag(24, "PDBFileName", &[Format("string")]),
@@ -560,13 +568,17 @@ pub static MAIN: TableDef = TableDef {
                 (0xec20, "Dotnet 0xEC20"),
             ]),
         ]),
-        tag(2, "TimeStamp", &[
-            Group0("EXE"),
-            Group1("EXE"),
-            Group2("Time"),
-            Format("int32u"),
-            ValueConv(|v, _| unix_time(v, true)),
-            PrintConv(print_date),
+        choice(id(2), &[
+            info("TimeStamp", &[
+                Condition(|cx| !cx.get("ImageTypeRepro").truthy()),
+                Group0("EXE"),
+                Group1("EXE"),
+                Group2("Time"),
+                Format("int32u"),
+                ValueConv(|v, _| unix_time(v, true)),
+                PrintConv(print_date),
+            ]),
+            info("TimeStampRepro", &[PrintConv(|v, _| sprintf!("0x%.8x", v))]),
         ]),
         tag(9, "ImageFileCharacteristics", &[PrintBits(&[
             (0, "No relocs"),

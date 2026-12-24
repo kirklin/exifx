@@ -463,6 +463,14 @@ fn process_pe(et: &mut ExifTool, raf: &Raf, mut data: Str, fast: bool) {
 
 /// Process the debug section of a PE file.
 fn process_pe_debug(et: &mut ExifTool, raf: &Raf, data: &[u8]) {
+    // pain in the ass: timestamps aren't valid if a REPRO entry (type 16)
+    // exists, so in this case return them as hex values not in the Time group
+    if data.as_chunks::<28>().0.iter().any(|entry| le32(entry, 12) == 16) {
+        et.set("ImageTypeRepro", 1);
+        if let Some(info) = table("EXE::Main").info_list(2).get(1) {
+            et.tag_info.insert("TimeStamp".into(), info.clone());
+        }
+    }
     for entry in data.as_chunks::<28>().0 {
         let kind = le32(entry, 12);
         let (len, pos) = (le32(entry, 16), le32(entry, 24));
