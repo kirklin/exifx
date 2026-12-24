@@ -4,7 +4,7 @@ Read, write and edit meta information in image, audio, video and document files.
 
 exifx is [ExifTool](https://exiftool.org/) by Phil Harvey, written again in Rust. It has the same tags, the same
 options and the same output, and the files that it writes are the same byte by byte. It is a single program, and
-all of it is Rust, including the formulas that convert values. It corresponds to ExifTool 13.70.
+all of it is Rust, including the formulas that convert values. It corresponds to ExifTool 13.71.
 
 ```sh
 exifx photo.jpg                                       # show everything
@@ -81,13 +81,13 @@ ExifTool and exifx were run with the same arguments, and the results compared by
 | | Compared | The same |
 |---|---:|---:|
 | Output for the test images of ExifTool with 97 sets of options | 17,089 | 17,089 |
-| Tags in 7,121 photos of real cameras | 1,688,189 | 1,688,189 |
+| Tags in 7,121 photos of real cameras | 1,688,202 | 1,688,202 |
 | Changes of tags in these photos | 149,495 | 149,495 |
 | New values for each writable tag | 724,796 | 724,796 |
 | Changes in each type of file | 120,036 | 120,036 |
 | Options for writing, and tags from files | 5,620 | 5,620 |
-| Formulas of all tags, with valid and invalid values | 1,356,227 | 1,354,061 |
-| Tags in 28,524 damaged files | 28,524 | 28,494 |
+| Formulas of all tags, with valid and invalid values | 1,357,392 | 1,355,267 |
+| Tags in 28,527 damaged files | 28,527 | 28,497 |
 
 The names of variables in messages are ignored for the formulas. What is still different are formulas with values that
 don't occur in files, and damaged files that stop ExifTool or have random results. [Differences](docs/DIFFERENCES.md) lists them.

@@ -1,12 +1,12 @@
 # Testing
 
-`cargo test` runs all tests. They need neither ExifTool nor Perl: the results of ExifTool 13.70 are stored in this
+`cargo test` runs all tests. They need neither ExifTool nor Perl: the results of ExifTool 13.71 are stored in this
 repository, and those of exifx must be the same, byte by byte.
 
 | Test | What is compared |
 |---|---|
 | `commands` | the output for all test images with 97 sets of options (17,089 results), and 16,300 commands (1,062 tests) that read, write, copy, rename and so on, with all files that they write |
-| `formulas` | the formulas of all tags in all tables, for reading and writing (116,283 values) |
+| `formulas` | the formulas of all tags in all tables, for reading and writing (116,459 values) |
 | `images` | all tags of the test images, with their groups and values |
 | `new_values` | setting and copying new values, with the verbose output |
 | `expressions` | expressions of `-if`, `-p` and copied tags, as in ExifTool |

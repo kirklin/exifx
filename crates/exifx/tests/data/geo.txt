@@ -478,7 +478,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  3624 c62d4471ddb03c6b81fa8c7b9a8cc823
+  3624 94a37bb8f5866f83fe7865e1fbd471c7
 new
 plot type=scatter
 points A=1\tB=2\tC=3.5
@@ -486,7 +486,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  3610 c1eb31fb4d8f9ff2bb2af9c65eaa9f0c
+  3610 511b80f994863127f42ba6a4df7aefaa
 new
 plot type=hist
 points A=1\tB=2\tC=3.5
@@ -494,7 +494,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  3597 44c4306990c26cc94ef91885ef44d1a0
+  3597 67bf2c5ae57922126fd72be2f7046b81
   Warn: Use the Multi setting to make a separate histogram for each dataset
 new
 plot type=hist,multi
@@ -503,7 +503,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  9768 4b1a9fdf0daf0f218c038e9f60926f8f
+  9768 ed44238f76f5c468a15f4c001bfb6b8a
 new
 plot multi=2
 points A=1\tB=2\tC=3.5
@@ -511,7 +511,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  5320 4e3dc4735640dcd3404d09c162d39195
+  5320 615c5552a54d01cf923eafad341f0536
 new
 plot type=scatter,multi=2-1
 points A=1\tB=2\tC=3.5
@@ -519,7 +519,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  3667 38c60ae8aea87f4e5fd4edf86c190599
+  3667 12dbfec39b39ef50ce3b46dd0eefa8dc
 new
 plot multi=1-2,style=marker
 points A=1\tB=2\tC=3.5
@@ -527,7 +527,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  6643 bc06c6655c5e31fb12cbbbfd0f57e5bd
+  6643 57d884a1fb36c2d8450e4c50c0a63cad
 new
 plot style=line+marker
 points A=1\tB=2\tC=3.5
@@ -535,7 +535,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  4345 8e431d66e468160bfdc9992a81b87340
+  4345 2a0be26fb60946e00ee5c59b8a199c79
 new
 plot style=point
 points A=1\tB=2\tC=3.5
@@ -543,7 +543,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  4357 3297bbba48a0d401436daa003c27dd5b
+  4357 48ab1e53d902a274685a45ce4ff5f5c0
 new
 plot style=marker+fill
 points A=1\tB=2\tC=3.5
@@ -551,7 +551,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  4441 db2c9819f59f1c9f7e65e7a2a8e01d2f
+  4441 7eb84da17186bec1466635f1aadd4734
 new
 plot style=fill,type=hist
 points A=1\tB=2\tC=3.5
@@ -559,7 +559,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  3599 eb0d36e502c076b1ea6c6f3a91a1fec9
+  3599 57f1de776ce501d750ea85705a9be89f
   Warn: Use the Multi setting to make a separate histogram for each dataset
 new
 plot style=line+fill,type=hist
@@ -568,7 +568,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  3597 44c4306990c26cc94ef91885ef44d1a0
+  3597 67bf2c5ae57922126fd72be2f7046b81
   Warn: Use the Multi setting to make a separate histogram for each dataset
 new
 plot size=400x300
@@ -577,7 +577,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  2180 64c7f4a0623de73aa27f5ff35612cff2
+  2180 c5ef945e122b84dc9f508171fcee7e55
 new
 plot size=50x50
 points A=1\tB=2\tC=3.5
@@ -585,7 +585,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  322 e34ca94f2349081e458569050894c96a
+  322 c1b67f9329bc709163a0d3ca3fef1abe
   Error: Invalid plot size
 new
 plot margin=10 20 30 40,legend=-100x20,txtpad=0x5,linespacing=12
@@ -594,7 +594,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  3643 073188bcd2e1cfa15edf5bd1b5152d51
+  3643 49074e558b046c4970dc6a9c31761237
 new
 plot cols=blue/none/#ff0000,style=m
 points A=1\tB=2\tC=3.5
@@ -602,7 +602,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  4372 5caddb0ab91f4b83d8eedbd836679dd5
+  4372 1824ae0acb2d0196167fe341ad401495
 new
 plot marks=s-f/t--red/c-f-green-80,style=l+m
 points A=1\tB=2\tC=3.5
@@ -610,7 +610,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  4397 ddbce443af098942a80f5f86ace378ae
+  4397 23b3a4aef786df451d1e7325f23b0f92
 new
 plot marks=foo,style=m
 points A=1\tB=2\tC=3.5
@@ -618,7 +618,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  4363 4c65ec553c8585d6fa2b799a30b000ba
+  4363 89ca11f12ec1111c8edc236b138d4c47
   Warn: Invalid marker name
 new
 plot stroke=2,grid=none,text=blue,bkg=white
@@ -627,7 +627,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  3669 4dafead6dc73a84e3fae843da241ae52
+  3669 5f701e54f254df87c6931140536aa0d8
 new
 plot title=a & b <c>,xlabel=&#65;&lt;,ylabel=
 points A=1\tB=2\tC=3.5
@@ -643,7 +643,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  2518 c1e8598e92db2ed7dd3576b65c4a614a
+  2518 afccc7f9b4010afee20a437a4a76d299
   Warn: Use the Multi setting to make a separate histogram for each dataset
 new
 plot nbins=0,type=h
@@ -652,7 +652,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  326 aa708e5f35d5866abe88cbf9a6d3b5f1
+  326 13636353658bad7b9c1f88e127687194
   Error: Invalid number of histogram bins
   Warn: Use the Multi setting to make a separate histogram for each dataset
 new
@@ -662,7 +662,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  3272 4e3eec4653d7cc0dedf89c38396cee9c
+  3272 a7ecff69df71caa9bee48be7628b5c6e
 new
 plot type=s,xmin=2,xmax=2
 points A=1\tB=2\tC=3.5
@@ -670,7 +670,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  3177 e2d6ff5f5a29879e75c2a7fa4fff2524
+  3177 0275d7f8e3ab69171311edbd0968f3c5
 new
 plot ymin=5,ymax=5
 points A=1\tB=2\tC=3.5
@@ -678,7 +678,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  3563 e166dd0477d437dec4d7877c1c47e505
+  3563 423adbefa8436c17bc95cf6f1841aff6
 new
 plot type=h,xmin=1,xmax=3
 points A=1\tB=2\tC=3.5
@@ -686,7 +686,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  3602 f88a19e31e373940221d56de4b72ea1f
+  3602 2060aa02381e3410637bb9e6f016a439
   Warn: Use the Multi setting to make a separate histogram for each dataset
 new
 plot split
@@ -695,7 +695,7 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  3624 c62d4471ddb03c6b81fa8c7b9a8cc823
+  3624 94a37bb8f5866f83fe7865e1fbd471c7
 new
 plot foo=bar
 points A=1\tB=2\tC=3.5
@@ -703,13 +703,13 @@ points A=2\tB=4\tC=1.5
 points A=3\tB=8\tC=-2.5
 points A=5\tB=16\tC=0
 draw
-  3624 c62d4471ddb03c6b81fa8c7b9a8cc823
+  3624 94a37bb8f5866f83fe7865e1fbd471c7
 new
 points A=1,2,x,4\tB=[3|4|5
 points A=7
 points B=1.5e3 mm\tA=5\tC=-1e-9
 draw
-  3900 37ea71e08347470bcabefc09d55b9d96
+  3900 54a354643422ed98ea6a41d0442bebca
 new
 points A=abc
 draw
@@ -719,14 +719,14 @@ new
 points A=1e10
 points A=1e10
 draw
-  2860 2b9e41a9fbde0581b01c3353c66a2a65
+  2860 ad4c3977fdae42bea073f2e9cb1b6310
 new
 plot type=s
 points A=1,2,x,4\tB=[3|4|5
 points A=7
 points B=1.5e3 mm\tA=5\tC=-1e-9
 draw
-  3468 2d7f2a8a535827391efef22b2731200e
+  3468 2b7a32267ea1e877e3b5a27b686ebbe7
 new
 plot type=s
 points A=abc
@@ -746,7 +746,7 @@ points A=1,2,x,4\tB=[3|4|5
 points A=7
 points B=1.5e3 mm\tA=5\tC=-1e-9
 draw
-  3051 62d24e39b66165d967253075608d625d
+  3051 25791bbbccc1814520f0e416a0893b5b
   Warn: Use the Multi setting to make a separate histogram for each dataset
 new
 plot type=h
@@ -759,14 +759,14 @@ plot type=h
 points A=1e10
 points A=1e10
 draw
-  3270 8a4c19a2ce56fd52dc0e55b6ce5a4bee
+  3270 c637699e4dbda799ac047c49b31c2066
 new
 plot split
 points A=1,2,x,4\tB=[3|4|5
 points A=7
 points B=1.5e3 mm\tA=5\tC=-1e-9
 draw
-  3841 e22f14bdc2f8c66762b3731efaa911bc
+  3841 1dc72cdbe2972fb92362767550b86893
 new
 plot split
 points A=abc
@@ -778,14 +778,14 @@ plot split
 points A=1e10
 points A=1e10
 draw
-  2860 2b9e41a9fbde0581b01c3353c66a2a65
+  2860 ad4c3977fdae42bea073f2e9cb1b6310
 new
 plot split=2,type=s
 points A=1,2,x,4\tB=[3|4|5
 points A=7
 points B=1.5e3 mm\tA=5\tC=-1e-9
 draw
-  3548 a52f2739a4992195b83b3f9b2f63539e
+  3548 a5172c342bad4bf6402a470a498a3380
 new
 plot split=2,type=s
 points A=abc
@@ -803,26 +803,26 @@ new
 points T1=1\tT2=4\tT3=9\tT4=16\tT5=8\tT6=2\tT7=15\tT8=13\tT9=13\tT10=15\tT11=2\tT12=8\tT13=16\tT14=9\tT15=4\tT16=1\tT17=0\tT18=1\tT19=4\tT20=9\tT21=16\tT22=8\tT23=2\tT24=15\tT25=13
 points T1=1\tT2=4\tT3=9\tT4=16\tT5=8\tT6=2\tT7=15\tT8=13\tT9=13\tT10=15\tT11=2\tT12=8\tT13=16\tT14=9\tT15=4\tT16=1\tT17=0\tT18=1\tT19=4\tT20=9\tT21=16\tT22=8\tT23=2\tT24=15\tT25=13
 draw
-  5723 f2fe1cad4a95f1470d9af9c6bac2ffbd
+  5723 bb7920040eef164b90512c8c163f6f91
   Warn: Too many variables to plot all of them
 new
 plot type=s,style=m
 points T1=1\tT2=4\tT3=9\tT4=16\tT5=8\tT6=2\tT7=15\tT8=13\tT9=13\tT10=15\tT11=2\tT12=8\tT13=16\tT14=9\tT15=4\tT16=1\tT17=0\tT18=1\tT19=4\tT20=9\tT21=16\tT22=8\tT23=2\tT24=15\tT25=13
 points T1=1\tT2=4\tT3=9\tT4=16\tT5=8\tT6=2\tT7=15\tT8=13\tT9=13\tT10=15\tT11=2\tT12=8\tT13=16\tT14=9\tT15=4\tT16=1\tT17=0\tT18=1\tT19=4\tT20=9\tT21=16\tT22=8\tT23=2\tT24=15\tT25=13
 draw
-  11072 8b4f8a660454ae7504f3e212945f994a
+  11072 56d9fbe041203b34b7ef89e72445a2c4
   Warn: Too many variables to plot all of them
 new
 plot type=h,multi=4
 points T1=1\tT2=4\tT3=9\tT4=16\tT5=8\tT6=2\tT7=15\tT8=13\tT9=13\tT10=15\tT11=2\tT12=8\tT13=16\tT14=9\tT15=4\tT16=1\tT17=0\tT18=1\tT19=4\tT20=9\tT21=16\tT22=8\tT23=2\tT24=15\tT25=13
 points T1=1\tT2=4\tT3=9\tT4=16\tT5=8\tT6=2\tT7=15\tT8=13\tT9=13\tT10=15\tT11=2\tT12=8\tT13=16\tT14=9\tT15=4\tT16=1\tT17=0\tT18=1\tT19=4\tT20=9\tT21=16\tT22=8\tT23=2\tT24=15\tT25=13
 draw
-  35673 5f0bff7fea3f7a383240d2093ec65c9a
+  35673 3caaca77726b832e3d2dc29c38279923
   Warn: Too many variables to plot all of them
 new
 plot cols=red blue,marks=s c t
 points T1=1\tT2=4\tT3=9\tT4=16\tT5=8\tT6=2\tT7=15\tT8=13\tT9=13\tT10=15\tT11=2\tT12=8\tT13=16\tT14=9\tT15=4\tT16=1\tT17=0\tT18=1\tT19=4\tT20=9\tT21=16\tT22=8\tT23=2\tT24=15\tT25=13
 points T1=1\tT2=4\tT3=9\tT4=16\tT5=8\tT6=2\tT7=15\tT8=13\tT9=13\tT10=15\tT11=2\tT12=8\tT13=16\tT14=9\tT15=4\tT16=1\tT17=0\tT18=1\tT19=4\tT20=9\tT21=16\tT22=8\tT23=2\tT24=15\tT25=13
 draw
-  5721 b81227292743bc2c69d7f47d01f17ff2
+  5721 aa5513cf6b917aa62bccff28df082b79
   Warn: Too many variables to plot all of them

@@ -359,7 +359,7 @@ mod tests {
     use super::*;
     use crate::warnings::collect_warnings;
 
-    // (all expected values are from ExifTool 13.70)
+    // (all expected values are from ExifTool 13.71)
 
     #[test]
     fn rotation() {

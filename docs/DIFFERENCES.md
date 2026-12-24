@@ -1,6 +1,6 @@
 # Differences to ExifTool
 
-exifx corresponds to ExifTool 13.70 with all optional modules installed. Everything that isn't listed here should have
+exifx corresponds to ExifTool 13.71 with all optional modules installed. Everything that isn't listed here should have
 the same result.
 
 ## What needs Perl
@@ -62,9 +62,9 @@ all unknown options:
 - **Endless loops.** ExifTool never ends for some damaged files, for example if the records of `ARDroneTelemetry` have
   a length of 0 (with `-b`). exifx stops at the end of the data.
 - **Endless nesting.** If directories, structures or lists contain themselves or are nested thousands of times,
-  ExifTool goes on until there is no memory left. exifx gives a warning after 1000 levels (200 for some formats such as
-  PDF, about 100 if it is used as a library with a small stack, and 100 for files in files) and ignores the rest. When
-  writing it is an error, so nothing gets lost.
+  ExifTool goes on until there is no memory left, except in PLIST files. exifx gives a warning after 1000 levels (200 for
+  some formats such as PDF, about 100 if it is used as a library with a small stack, and 100 for files in files) and
+  ignores the rest. When writing it is an error, so nothing gets lost.
 - **Damaged compressed data.** After an error in the data, the library zlib of Apple sometimes has used one byte more
   than the original, and the rest is what ExifTool shows for such data. In damaged PNG images this rest can be different.
 

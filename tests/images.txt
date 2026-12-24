@@ -677,7 +677,7 @@ FOV=s36.9 deg
 FocalLength35efl=s34.0 mm (35 mm equivalent: 54.0 mm)
 HyperfocalDistance=s4.37 m
 LightValue=s5.6
-# Canon1DmkIII.jpg f5ba-802f 47a8-dcdb
+# Canon1DmkIII.jpg fdd1-d4e3 47a8-dcdb
 [File]
 FileType=sJPEG
 FileTypeExtension=sjpg
@@ -870,7 +870,7 @@ AEBSequence=s0\x2c-\x2c+
 AEBShotCount=s7 shots
 SpotMeterLinkToAFPoint=sDisable (use center AF point)
 SafetyShift=sDisable
-UsableShootingModes=sDisable; Flags 0xfc
+UsableShootingModes=sDisable; Av\x2c M\x2c Bulb\x2c C1\x2c C2\x2c C3
 UsableMeteringModes=sDisable; Flags 0xf0
 ExposureModeInManual=sSpecified metering mode
 ShutterSpeedRange=sDisable; Hi 1/8192; Lo 32
@@ -6381,7 +6381,7 @@ ImageSize=s200x130
 Megapixels=s0.026
 ScaleFactor35efl=-
 CircleOfConfusion=-
-# JXL3.jxl a90a-177f 4ad-2f6b
+# JXL3.jxl a90a-177f 4ca-3131
 [File]
 FileType=sJXL
 FileTypeExtension=sjxl
@@ -6409,7 +6409,7 @@ ImageSize=s8x8
 Megapixels=s0.000064
 ScaleFactor35efl=-
 CircleOfConfusion=-
-# JXL4.jxl d4ce-c7cd b04-eb05
+# JXL4.jxl d4ce-c7cd b86-f81a
 [File]
 FileType=sJXL
 FileTypeExtension=sjxl

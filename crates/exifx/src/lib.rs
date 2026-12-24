@@ -301,4 +301,4 @@ pub use value::{Str, Value};
 pub use write::writer::{Dest, SetArg, SetOpts};
 
 /// Version of ExifTool that this corresponds to.
-pub const EXIFTOOL_VERSION: &str = "13.70";
+pub const EXIFTOOL_VERSION: &str = "13.71";

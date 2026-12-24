@@ -65,7 +65,7 @@ Things that are easy to get wrong:
 
 ## Moving to a new version
 
-1. Compare the two versions of ExifTool (`git diff 13.70 13.71 -- lib exiftool` in its repository), and make the same
+1. Compare the two versions of ExifTool (`git diff 13.71 13.72 -- lib exiftool` in its repository), and make the same
    changes here, to the tables as well as to the functions.
 2. Update `EXIFTOOL_VERSION` in `crates/exifx/src/lib.rs`, and the manual.
 3. Run the new version of ExifTool with the commands of the tests that have another result now, and compare. If the
