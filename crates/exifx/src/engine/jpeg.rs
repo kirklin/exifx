@@ -682,7 +682,7 @@ impl Reader {
         let before = found.before.slice(..found.before.len() - 1);
         let mut skipped = before.len() as i64 + found.padding;
         // ignore any extra junk between segments in the Xiaomi mess
-        if self.xiaomi && (matches!(found.marker, None | Some(0)) || marker.unwrap_or(0) == 0) {
+        if self.xiaomi && (matches!(found.marker, None | Some(0)) || marker == Some(0)) {
             skipped = 0;
         }
         let Some(next) = found.marker else {

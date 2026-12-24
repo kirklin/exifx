@@ -317,12 +317,14 @@ impl Writer {
             return Flow::Done;
         }
         if marker == EOI && (self.is_exv || self.xiaomi) {
-            // write EXV EOI (any trailer will be lost)
+            // write EOI
             self.write(&[b"\xff\xd9"]);
-            self.complete = true;
-            if !self.xiaomi {
-                return Flow::Done;
+            if self.xiaomi {
+                return Flow::Next; // stupid Xiaomi may write APP segments after EOI
             }
+            // done writing EXV (any trailer will be lost)
+            self.complete = true;
+            return Flow::Done;
         } else if !has_length(marker) {
             // handle stand-alone markers 0x00, 0x01 and 0xd0-0xd7 (NULL, TEM, RST0-RST7)
             if marker != 0 {
