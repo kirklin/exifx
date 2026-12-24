@@ -23,13 +23,17 @@ configuration files, and expressions that are complete programs. These and a few
 
 ## Installation
 
-exifx is built with [Rust](https://rustup.rs/) 1.90 or later:
+Programs for Linux, macOS and Windows are on the [releases page](https://github.com/kirklin/exifx/releases). Unpack
+the archive and move `exifx` to a directory of your `PATH`. On macOS, a program that was downloaded with a browser has
+to be allowed once with `xattr -d com.apple.quarantine exifx`.
+
+With [Rust](https://rustup.rs/) 1.90 or later, exifx can also be built from the source:
 
 ```sh
-cargo install --path crates/exifx
+cargo install --git https://github.com/kirklin/exifx exifx
 ```
 
-`docs/exifx.1` is the manual page.
+`exifx.1` is the manual page.
 
 ## Documentation
 
