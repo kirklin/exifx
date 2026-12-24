@@ -29,9 +29,19 @@ pub static MAIN: TableDef = TableDef {
 
 /// Tags extracted from the 'jbrd' box.
 pub static JBRD: TableDef = TableDef {
+    groups: ["Jpeg2000", "JXL", "Image"],
     process: Some(process_jbrd),
     write: Some(rewrite_jbrd),
     more: &[("VARS", Data::Map(&[("ID_FMT", Data::Str("none"))]))],
-    tags: &[key("JpegData", "", &[SubTable(&jpeg::MAIN)])],
+    tags: &[
+        key("JPEGData", "", &[SubTable(&jpeg::MAIN)]),
+        key("JPEGReconstructionData", "", &[
+            Protected(1),
+            IsWritable,
+            Set("KeepWhenDeleteAll", Data::Int(1)),
+            WriteCheck(|_, _| "May only delete this tag".into()),
+            ValueConvInv(|v, cx| cx.inverse_file_name(&v.to_str()).into()),
+        ]),
+    ],
     ..TableDef::new("JXL::jbrd")
 };

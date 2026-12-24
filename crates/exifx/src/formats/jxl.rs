@@ -11,8 +11,7 @@
 //! this metadata is read and written by building a JPEG file with it, and only processed when
 //! all boxes in front of the image are known.
 
-use super::jpeg2000::{box_header, process_jp2};
-use crate::codec::brotli::{bro, unbro, MAX_LEN};
+use super::jpeg2000::{box_header, brotli_compress, brotli_uncompress, process_jp2, Content};
 use crate::engine::ExifTool;
 use crate::engine::binary::{be32, set_order, Order};
 use crate::engine::dirinfo::DirInfo;
@@ -140,78 +139,23 @@ impl BitWriter {
 
 // ---- Brotli ----------------------------------------------------------------------------------
 
-/// What some Brotli data belongs to.
-#[derive(Clone, Copy, PartialEq)]
-enum Content {
-    /// Data of the 'jbrd' box, with its uncompressed length
-    Jbrd(usize),
-    Meta,
-}
-
-/// Brotli compress data. The result isn't compressed if there is an error in case of the 'jbrd'
-/// box, or `None` in other cases.
-fn brotli_compress(et: &mut ExifTool, data: &[u8], what: Content) -> Option<Vec<u8>> {
-    // handle simple case of compressing zero-length data
-    if data.is_empty() {
-        return Some(b"\x3b".to_vec()); // terminator with is_last and is_last_empty bits set
-    }
-    if let Some(d) = bro(data) {
-        return Some(d);
-    }
-    et.warn("Compress error. Try updating to IO::Compress::Brotli 0.004 or later");
-    if what == Content::Meta {
-        return None; // (other types will revert back to 'Exif' or 'xml ' box)
-    }
-    if data.len() > 0x100_0000 {
-        et.error("Exceeded jbrd size limit");
-        return None;
-    }
-    Some(brotli_store(data))
-}
-
 /// Build Brotli stream with uncompressed data.
-fn brotli_store(data: &[u8]) -> Vec<u8> {
+pub(super) fn brotli_store(data: &[u8]) -> Vec<u8> {
     let mut bits = BitWriter::default();
     bits.put(4, 0x0b); // wbits
     bits.put(1, 0); // is_last
-    bits.put_select(&[(16, 0), (20, 0), (24, 0), (32, 0)], data.len() as i64 - 1);
+    bits.put_select(&[(16, 1), (20, 1), (24, 1), (32, 0)], data.len() as i64);
     bits.put(1, 1); // is_uncompressed
     [&bits.data[..], data, b"\x03"].concat() // 0x03 is the end marker
 }
 
-/// Uncompress Brotli data. `None` if it is damaged.
-fn brotli_uncompress(et: &mut ExifTool, data: &Str, what: Content) -> Option<Str> {
-    // handle trivial case of compressed zero-length data
-    if matches!(data[..], [b] if b & 0x30 == 0x30) {
-        return Some(Str::EMPTY);
-    }
-    let limit = match what {
-        Content::Jbrd(len) if len != 0 => len,
-        _ => MAX_LEN,
-    };
-    if let Some(d) = unbro(data, limit) {
-        return Some(d.into());
-    }
-    // check for uncompressed data and return it if possible
-    if let Some(d) = brotli_stored(data) {
-        return Some(d);
-    }
-    let msg = "Uncompress error. Try updating to IO::Uncompress::Brotli 0.004 or later";
-    if et.flag("IsWriting") {
-        et.error(msg);
-    } else {
-        et.warn(msg);
-    }
-    None
-}
-
 /// Contents of a Brotli stream which has nothing but one uncompressed block.
-fn brotli_stored(data: &Str) -> Option<Str> {
+pub(super) fn brotli_stored(data: &Str) -> Option<Str> {
     let mut bits = BitReader::new(data, 4); // (4 to skip WBITS)
     if bits.flag() {
         return None; // is_last?
     }
-    let len = bits.get_select(&[(16, 0), (20, 0), (24, 0), (0, -1)]) + 1;
+    let len = bits.get_select(&[(16, 1), (20, 1), (24, 1), (0, -1)]);
     if len <= 0 || !bits.flag() {
         return None; // is_uncompressed
     }
@@ -335,9 +279,19 @@ impl Jbrd {
 
 #[derive(Default)]
 struct State {
-    /// `jbrdInfo`: exists if there is a 'jbrd' box in front of the image that wasn't
-    /// processed yet.
+    /// `jbrdInfo`: exists if there is a 'jbrd' box that wasn't processed yet.
     jbrd: Option<Jbrd>,
+    /// `jbrdInfo` is 0: there is a 'jbrd' box, but it was processed already, or it is damaged.
+    done: bool,
+}
+
+impl State {
+    /// Get the information for processing it, which is done only once.
+    fn take(&mut self) -> Option<Jbrd> {
+        let jbrd = self.jbrd.take();
+        self.done |= jbrd.is_some();
+        jbrd
+    }
 }
 
 /// Is there JPEG reconstruction data that must be processed before the image?
@@ -345,18 +299,25 @@ pub(super) fn has_jbrd(et: &mut ExifTool) -> bool {
     et.state::<State>().jbrd.is_some()
 }
 
-/// `delete jbrdInfo`
+/// Don't process the JPEG reconstruction data any more.
 pub(super) fn forget_jbrd(et: &mut ExifTool) {
-    et.state::<State>().jbrd = None;
+    et.state::<State>().take();
 }
 
-/// Keep the contents of an 'Exif' or 'xml ' box for [`finish_jbrd`]. `box_id` is "brob" if they
-/// are compressed.
-pub(super) fn defer_box(et: &mut ExifTool, id: &Str, box_id: &Str, data: &Str) {
-    if let Some(jbrd) = &mut et.state::<State>().jbrd {
-        let kind = if id == "Exif" { Meta::Exif } else { Meta::Xmp };
+/// If this is an 'Exif' or 'xml ' box, and there is a 'jbrd' box, keep its contents for
+/// [`finish_jbrd`]. `box_id` is "brob" if they are compressed. Returns false if the box must be
+/// processed now, with a warning if it should have been in front of the image.
+pub(super) fn defer_box(et: &mut ExifTool, id: &Str, box_id: &Str, data: &Str) -> bool {
+    let Some(kind) = Meta::ALL.into_iter().find(|m| id == m.id()) else { return false };
+    let state = et.state::<State>();
+    if let Some(jbrd) = &mut state.jbrd {
         *jbrd.meta(kind) = Some(MetaBox { id: box_id.clone(), data: Some(data.clone()) });
+        return true;
     }
+    if state.done && !et.flag("TAGS_FROM_FILE") && !is_deleting(et, &["*", kind.tag_name()]) {
+        et.warn(format!("Out-of-place {kind} box may result in duplicate metadata"));
+    }
+    false
 }
 
 /// Write 'Exif' and 'xml ' metadata boxes, or compressed 'brob' if specified. Returns false if
@@ -509,7 +470,7 @@ pub fn write_jbrd(et: &mut ExifTool, out: &OutFile, jpeg: &Str, jbrd: &mut Jbrd)
 
 /// Finish processing jbrd-related metadata by rebuilding the JPEG then processing it.
 pub(super) fn finish_jbrd(et: &mut ExifTool, dir: &mut DirInfo) {
-    let Some(mut jbrd) = et.state::<State>().jbrd.take() else { return };
+    let Some(mut jbrd) = et.state::<State>().take() else { return };
     let writing = et.flag("IsWriting");
     let deleting = writing && is_deleting_jbrd(et);
     let changed = et.w.changed;
@@ -542,9 +503,9 @@ pub(super) fn finish_jbrd(et: &mut ExifTool, dir: &mut DirInfo) {
     }
 }
 
-/// The Extra tag that reports 'jbrd' existence also allows its deletion.
+/// The tag that reports 'jbrd' existence also allows its deletion.
 fn is_deleting_jbrd(et: &mut ExifTool) -> bool {
-    let tag = table("Extra").info("JPEGReconstructionData");
+    let tag = table("JXL::jbrd").info("JPEGReconstructionData");
     tag.is_some_and(|t| et.get_new_value_hash(&t, None).is_some())
 }
 
@@ -620,9 +581,9 @@ enum Added {
 /// Add the contents of an 'Exif' or 'xml ' box to the JPEG file.
 fn main_metadata(et: &mut ExifTool, kind: Meta, id: &Str, mut data: Str, deleting: bool, jpeg: &mut Vec<u8>) -> Added {
     if id == "brob" {
-        data = match brotli_uncompress(et, &data.slice(4..), Content::Meta) {
+        data = match brotli_uncompress(et, &data.slice(4..), Content::Meta).filter(Str::truthy) {
             Some(d) => d,
-            None => return Added::Stop,
+            None => return Added::Stop, // (also if it is empty)
         };
         if et.verbose() > 2 && !et.flag("IsWriting") {
             let text = format!("{} Uncompressed Brotli '{}' box ({} bytes):\n", et.indent, kind.id(), data.len());
@@ -729,7 +690,9 @@ fn as_jpeg<R>(et: &mut ExifTool, f: impl FnOnce(&mut ExifTool) -> R) -> R {
     let file_type = std::mem::replace(&mut et.file_type, "JPEG".into());
     let processed = std::mem::take(&mut et.processed);
     let indent = std::mem::replace(&mut et.indent, "  ".into());
+    let path = std::mem::replace(&mut et.path, vec!["JPEG".into()]);
     let result = f(et);
+    et.path = path;
     et.file_type = file_type;
     et.processed = processed;
     et.indent = indent;
@@ -753,7 +716,6 @@ fn write_jpeg(
         flags.insert("NoPadding".into(), Value::Int(1));
         et.options.compact = Value::hash(flags);
     }
-    let path = std::mem::replace(&mut et.path, vec!["JPEG".into()]);
     let mut ok = as_jpeg(et, |et| {
         et.vprint(0, "---- Reconstructed JPEG ----\n");
         let mut dir = DirInfo {
@@ -772,7 +734,6 @@ fn write_jpeg(
         }
         ok
     });
-    et.path = path;
     et.options.compact = compact;
     if changed == et.w.changed {
         // nothing changed, so copy original jbrd/Exif/xml boxes
@@ -796,9 +757,9 @@ struct Counts {
 }
 
 /// Read JPEG reconstruction data ('jbrd' box).
-pub fn process_jbrd(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
-    let Some(mut jbrd) = et.state::<State>().jbrd.take() else { return 0 };
-    let ok = read_jbrd(et, dir, &mut jbrd);
+pub fn process_jbrd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+    let Some(mut jbrd) = et.state::<State>().take() else { return 0 };
+    let ok = read_jbrd(et, dir, &mut jbrd, table);
     if ok != Payload::Damaged {
         et.state::<State>().jbrd = Some(jbrd);
     }
@@ -819,12 +780,12 @@ enum Payload {
     WrongSize,
 }
 
-fn read_jbrd(et: &mut ExifTool, dir: &DirInfo, jbrd: &mut Jbrd) -> Payload {
+fn read_jbrd(et: &mut ExifTool, dir: &DirInfo, jbrd: &mut Jbrd, table: Table) -> Payload {
     let writing = et.flag("IsWriting");
     let verbose = if writing { 0 } else { et.verbose() };
     if !writing {
         et.verbose_dir("JPEGReconstructionData", None, None);
-        et.found_tag("JPEGReconstructionData", "Exists");
+        et.handle_tag(table, "JPEGReconstructionData", "Exists");
     }
     let data = dir.data();
     let mut bits = BitReader::new(&data, 0);
@@ -849,7 +810,7 @@ fn read_jbrd(et: &mut ExifTool, dir: &DirInfo, jbrd: &mut Jbrd) -> Payload {
         problem(et, "Error parsing jbrd bitstream".into());
     }
     if verbose > 1 {
-        et.vprint(1, format!("{}Compressed 'jbrd' payload ({more} bytes):\n", et.indent));
+        et.vprint(1, format!("{}Compressed jbrd payload ({more} bytes):\n", et.indent));
         et.verbose_dump(&data, DumpOpts { start: pos as i64, base: dir.base(), ..DumpOpts::default() });
     }
     if writing {
@@ -864,18 +825,13 @@ fn read_jbrd(et: &mut ExifTool, dir: &DirInfo, jbrd: &mut Jbrd) -> Payload {
         return Payload::Ok;
     }
     if pos > data.len() {
-        // (the original goes on with an undefined value)
         crate::warnings::warn("substr outside of string\n");
-        num::warn_undef("numeric eq (==)");
-        num::warn_undef("subroutine entry"); // unbro
-        // (four attempts to read bits of uncompressed data)
-        (0..4).for_each(|_| num::warn_undef("numeric ge (>=)"));
     }
     let Some(payload) = brotli_uncompress(et, &data.slice(pos.min(data.len())..), Content::Jbrd(payload_len)) else {
         return Payload::Damaged;
     };
     if verbose > 1 {
-        et.vprint(1, format!("{}Uncompressed 'jbrd' payload ({} bytes):\n", et.indent, payload.len()));
+        et.vprint(1, format!("{}Uncompressed jbrd payload ({} bytes):\n", et.indent, payload.len()));
         et.verbose_dump(&payload, DumpOpts::default());
     }
     if payload.len() != payload_len {
@@ -1167,13 +1123,10 @@ pub fn process_jxl(et: &mut ExifTool, dir: &mut DirInfo, main: Table) -> i64 {
 
 /// Quickly scan ahead to first jxlc or main jxlp to see if jbrd box exists.
 fn find_jbrd(et: &mut ExifTool, raf: &Raf) {
-    let mut found = false;
-    let mut before_image = false;
     while let Some(head) = raf.read_exact(8) {
         let mut len = be32(&head, 0) - 8; // length of box payload
         let id = head.slice(4..);
         if id == "jxlc" {
-            before_image = true;
             break;
         }
         if len == -7 {
@@ -1188,11 +1141,10 @@ fn find_jbrd(et: &mut ExifTool, raf: &Raf) {
             break;
         }
         if id == "jbrd" {
-            found = true;
+            et.state::<State>().jbrd = Some(Jbrd::default());
         } else if id == "jxlp" {
             let Some(first) = raf.read_exact(1).filter(|_| len > 1) else { break };
             if first[0] & 0x80 != 0 {
-                before_image = true;
                 break;
             }
             len -= 1;
@@ -1201,11 +1153,6 @@ fn find_jbrd(et: &mut ExifTool, raf: &Raf) {
             break; // skip box data
         }
     }
-    // jbrd box is meaningless unless it comes before the main image
-    if found && !before_image {
-        et.warn("Out-of-place jbrd box is ignored");
-    }
-    et.state::<State>().jbrd = (found && before_image).then(Jbrd::default);
 }
 
 /// Attach the JXL codestream box to the ISO BMFF file. Returns false if there was an error.

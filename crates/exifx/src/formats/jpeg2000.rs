@@ -171,21 +171,62 @@ pub fn process_jumbf(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64
 
 // ---- Brotli --------------------------------------------------------------------------------
 
-/// What [`brotli_warn`] is about.
+/// What some Brotli data belongs to.
 #[derive(Clone, Copy, PartialEq)]
-enum Coding {
-    Encoding,
-    Decoding,
+pub(super) enum Content {
+    /// Data of the 'jbrd' box, with its uncompressed length
+    Jbrd(usize),
+    Meta,
 }
 
-/// Warn about error in Brotli compression/decompression.
-fn brotli_warn(et: &mut ExifTool, id: &Str, what: Coding) {
-    let (verb, module) = match what {
-        Coding::Encoding => ("encoding", "Compress"),
-        Coding::Decoding => ("decoding", "Uncompress"),
+/// Brotli compress data. The result isn't compressed if there is an error in case of the 'jbrd'
+/// box, or `None` in other cases.
+pub(super) fn brotli_compress(et: &mut ExifTool, data: &[u8], what: Content) -> Option<Vec<u8>> {
+    // handle simple case of compressing zero-length data
+    if data.is_empty() {
+        return Some(b"\x3b".to_vec()); // terminator with is_last and is_last_empty bits set
+    }
+    if let Some(d) = bro(data) {
+        return Some(d);
+    }
+    et.warn("Compress error. Try updating to IO::Compress::Brotli 0.004 or later");
+    if what == Content::Meta {
+        return None; // (other types will revert back to 'Exif' or 'xml ' box)
+    }
+    if data.len() > 0x100_0000 {
+        et.error("Exceeded jbrd size limit");
+        return None;
+    }
+    Some(jxl::brotli_store(data))
+}
+
+/// Uncompress Brotli data. `None` if it is damaged (with a warning) or if there is nothing.
+pub(super) fn brotli_uncompress(et: &mut ExifTool, data: &Str, what: Content) -> Option<Str> {
+    if data.is_empty() {
+        return None;
+    }
+    // handle trivial case of compressed zero-length data
+    if matches!(data[..], [b] if b & 0x30 == 0x30) {
+        return Some(Str::EMPTY);
+    }
+    let limit = match what {
+        Content::Jbrd(len) if len != 0 => len,
+        _ => MAX_LEN,
     };
-    et.warn(format!("Error {verb} '{id}' brob box"));
-    et.warn(format!("Try updating to IO::{module}::Brotli 0.004 or later"));
+    if let Some(d) = unbro(data, limit) {
+        return Some(d.into());
+    }
+    // check for uncompressed data and return it if possible
+    if let Some(d) = jxl::brotli_stored(data) {
+        return Some(d);
+    }
+    let msg = "Uncompress error. Try updating to IO::Uncompress::Brotli 0.004 or later";
+    if et.flag("IsWriting") {
+        et.error(msg);
+    } else {
+        et.warn(msg);
+    }
+    None
 }
 
 /// Contents of a 'brob' box.
@@ -196,8 +237,9 @@ struct Brotli {
 }
 
 impl Brotli {
-    /// Uncompress a 'brob' box. Returns `None` with a warning if this isn't possible.
-    fn read(et: &mut ExifTool, data: &Str) -> Option<Brotli> {
+    /// Uncompress a 'brob' box. If this isn't possible there is a warning, and the error is the
+    /// result of [`process_brotli`].
+    fn read(et: &mut ExifTool, data: &Str) -> Result<Brotli, i64> {
         let id = data.substr(0, 4);
         let known = match &id.to_ascii_lowercase()[..] {
             b"exif" => "Exif",
@@ -205,20 +247,15 @@ impl Brotli {
             b"jumb" => "jumb",
             _ => {
                 et.warn_minor("Unknown Brotli box type", 1);
-                return None;
+                return Err(1);
             }
         };
         if id != known {
             et.warn(format!("Incorrect case for Brotli '{id}' data (should be '{known}')"));
         }
         let id: Str = known.into();
-        match unbro(&data.slice(4..), MAX_LEN) {
-            Some(data) => Some(Brotli { id, data: data.into() }),
-            None => {
-                brotli_warn(et, &id, Coding::Decoding);
-                None
-            }
-        }
+        let data = brotli_uncompress(et, &data.slice(4..), Content::Meta).ok_or(0)?;
+        Ok(Brotli { id, data })
     }
 
     /// Directory with the metadata. `None` (with a warning) if the header is wrong.
@@ -268,7 +305,10 @@ pub fn process_brotli(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64
         return 0;
     }
     et.verbose_dir([&b"Uncompressed Brotli '"[..], &data[..4], b"'"].concat(), None, None);
-    let Some(brotli) = Brotli::read(et, &data) else { return 1 };
+    let brotli = match Brotli::read(et, &data) {
+        Ok(brotli) => brotli,
+        Err(result) => return result,
+    };
     if et.verbose() > 2 {
         et.verbose_dump(&brotli.data, DumpOpts { prefix: format!("{}  ", et.indent), ..DumpOpts::default() });
     }
@@ -289,7 +329,7 @@ pub fn write_brotli(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Optio
     if data.len() <= 4 {
         return None;
     }
-    let brotli = Brotli::read(et, &data)?;
+    let brotli = Brotli::read(et, &data).ok()?;
     let compress = et.options.compress.clone();
     let changed = et.w.changed;
     let new = match brotli.dir_info(et) {
@@ -301,10 +341,7 @@ pub fn write_brotli(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Optio
     if compress.is_defined() && !compress.truthy() {
         return Some(new);
     }
-    let Some(new) = bro(&new) else {
-        brotli_warn(et, &brotli.id, Coding::Encoding);
-        return None;
-    };
+    let new = brotli_compress(et, &new, Content::Meta)?;
     et.vprint(0, format!("  Writing Brotli-compressed {}\n", brotli.id));
     Some([&brotli.id[..], &new].concat().into())
 }
@@ -370,12 +407,9 @@ fn create_metadata_box(et: &mut ExifTool, out: &OutFile, id: &Str) -> bool {
     let data = [pad, &new].concat();
     if compress {
         // create as Brotli-compressed metadata
-        match bro(&data) {
-            Some(d) => {
-                et.vprint(0, format!("  Writing Brotli-compressed {name}\n"));
-                return out.write(box_header(d.len() + 4, b"brob")) && out.write(id) && out.write(d);
-            }
-            None => brotli_warn(et, id, Coding::Encoding),
+        if let Some(d) = brotli_compress(et, &data, Content::Meta) {
+            et.vprint(0, format!("  Writing Brotli-compressed {name}\n"));
+            return out.write(box_header(d.len() + 4, b"brob")) && out.write(id) && out.write(d);
         }
     }
     out.write(box_header(data.len(), id)) && out.write(data)
@@ -589,7 +623,7 @@ impl Boxes {
             }
         };
         if jxl::has_jbrd(et) && !matches!(result, Err(Problem::Reported)) {
-            et.error("Internal error. jbrd not processed");
+            et.error("JXL structural problem? jbrd not processed");
             jxl::forget_jbrd(et);
         }
         let msg = match result {
@@ -882,8 +916,7 @@ impl Boxes {
             _ => cur.id.clone(),
         };
         // completely different logic if jbrd box exists in JXL (grrr)
-        if (real_id == "xml " || real_id == "Exif") && jxl::has_jbrd(et) {
-            jxl::defer_box(et, &real_id, &cur.id, &self.data);
+        if jxl::defer_box(et, &real_id, &cur.id, &self.data) {
             if self.verbose {
                 et.vprint(2, format!("{}  (deferred processing)\n", et.indent));
             }
@@ -941,15 +974,12 @@ impl Boxes {
                 if compress.truthy() && id != "brob" {
                     // rewrite as a Brotli-compressed 'brob' box
                     let pad: &[u8] = if id == "Exif" { &[0; 4] } else { b"" };
-                    match bro(&[pad, data].concat()) {
-                        Some(d) => {
-                            et.vprint(0, format!("  Writing Brotli-compressed {id}\n"));
-                            new = Some([&id[..], &d].concat().into());
-                            id = "brob".into();
-                            prefix = Str::EMPTY;
-                            et.w.changed += 1;
-                        }
-                        None => brotli_warn(et, &id, Coding::Encoding),
+                    if let Some(d) = brotli_compress(et, &[pad, data].concat(), Content::Meta) {
+                        et.vprint(0, format!("  Writing Brotli-compressed {id}\n"));
+                        new = Some([&id[..], &d].concat().into());
+                        id = "brob".into();
+                        prefix = Str::EMPTY;
+                        et.w.changed += 1;
                     }
                 } else if !compress.truthy() && id == "brob" {
                     // (in this case, write_brotli has returned uncompressed data,

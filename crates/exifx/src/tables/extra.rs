@@ -389,16 +389,6 @@ pub static EXTRA: TableDef = TableDef {
         key("JPEGDigest", "", &[]),
         key("JPEGImageLength", "", &[]),
         key("JPEGQualityEstimate", "", &[]),
-        key("JPEGReconstructionData", "", &[
-            Group0("Jpeg2000"),
-            Group1("JXL"),
-            Group2("Image"),
-            Protected(1),
-            IsWritable,
-            Set("KeepWhenDeleteAll", Data::Int(1)),
-            WriteCheck(|_, _| "Can only delete this tag".into()),
-            ValueConvInv(|v, cx| cx.inverse_file_name(&v.to_str()).into()),
-        ]),
         key("JUMBF", "", &[Group0("JUMBF"), Group1("JUMBF"), Binary]),
         key("MIMEType", "", &[Group2("Other")]),
         key("MakerNoteByteOrder", "", &[PrintText(&[
