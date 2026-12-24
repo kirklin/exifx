@@ -192,6 +192,10 @@ fn process_extensions(et: &mut ExifTool, item: &Item, mut start: i64, table: Tab
             break;
         }
         let len = get16u(item.data, start);
+        if len < 8 {
+            et.warn("Bad 0xbeef extension length)");
+            break;
+        }
         let id = get32u(item.data, start + 4);
         if id & 0xffff_0000 != 0xbeef_0000 {
             et.warn("Invalid 0xbeef extension");
@@ -207,9 +211,6 @@ fn process_extensions(et: &mut ExifTool, item: &Item, mut start: i64, table: Tab
             add_tag_to_table(table, id, info, false);
         }
         et.handle_tag_with(table, id, Value::Undef, item.parms(start, len));
-        if len == 0 {
-            break; // (ExifTool would continue forever)
-        }
         start += len + (len & 0x01); // step to next extension block (they start on 2-byte boundaries, NC)
     }
 }

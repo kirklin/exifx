@@ -19,9 +19,6 @@ use rustc_hash::FxHashSet;
 /// Seconds from Jan 1, 1601 to 1970
 const EPOCH: i64 = 11_644_473_600;
 
-/// A value without a length is repeated up to this number (ExifTool has no limit).
-const MAX_REPEATS: usize = 1_000_000;
-
 /// Check a new value for an Xtra tag. Returns an error message if it isn't valid.
 pub fn check_xtra(et: &mut ExifTool, tag: &TagRef, val: &mut Value) -> Option<Str> {
     let format = tag.get("Writable").to_str();
@@ -55,7 +52,7 @@ fn read_xtra_value(et: &mut ExifTool, data: &Str) -> Option<(Vec<Value>, Str)> {
     while pos <= len {
         // (stored value includes size of $valLen and $valType, so subtract 6)
         let val_len = get32u(data, pos - 6) - 6;
-        if pos + val_len > len {
+        if val_len < 0 || pos + val_len > len {
             break;
         }
         let val_type = get16u(data, pos - 2);
@@ -66,8 +63,7 @@ fn read_xtra_value(et: &mut ExifTool, data: &Str) -> Option<(Vec<Value>, Str)> {
         set_byte_order("MM"); // back to native QuickTime byte ordering
         vals.push(val);
         format = name;
-        // (the next value is the same one if it has no length)
-        if vals.len() as i64 >= count || val_len == -6 && vals.len() >= MAX_REPEATS {
+        if vals.len() as i64 >= count {
             break;
         }
         pos += val_len + 6; // step to next value
@@ -367,8 +363,8 @@ mod tests {
             ("0000000100000016 0041 1f000000 04000000 6100620063000000", "[abc]", "variant"),
             ("0000000100000012 0041 05000000 0000000000000440", "[2.5]", "variant"),
             ("000000010000001a 0041 03100000 03000000 010000000200000003000000", "[1 2 3]", "variant"),
-            // a length of 0 repeats the value, and one that is too long gives none
-            ("0000000300000000 0008 61626364", "[, , ]", "Unicode"),
+            // a length that is too short or too long gives no value
+            ("0000000300000000 0008 61626364", "[]", ""),
             ("0000000361626364 0008 61626364", "[]", ""),
             ("0000000200000007 0008 61 00000006 0001", "[, ]", "Unknown(1)"),
         ] {

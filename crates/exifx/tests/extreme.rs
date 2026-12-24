@@ -296,9 +296,11 @@ fn jpeg_files() {
 
 #[test]
 fn plist_files() {
-    let too_deep = "Possible deep recursion while parsing PLIST";
+    let too_deep = "Deep recursion in PLIST";
     check("array in itself", plist(&[array(&[0])]), "Warning", &[too_deep]);
-    check("arrays in each other", plist(&[array(&[1, 1]), array(&[0, 0])]), "Warning", &[too_deep]);
+    // (ExifTool would never finish this; exifx stops after a million objects)
+    let twice = plist(&[array(&[1, 1]), array(&[0, 0])]);
+    check("arrays in each other", twice, "Warning", &["Deep recursion in PLIST [x499956]"]);
     let dict = [&[0xd1][..], &be32(1), &be32(0)].concat();
     check("dictionary in itself", plist(&[dict, b"\x51a".to_vec()]), "Warning", &[too_deep]);
     let doubled: Vec<_> = (1..=40).map(|i| array(&[i, i])).chain([b"\x51a".to_vec()]).collect();

@@ -153,9 +153,11 @@ struct Objects {
     /// invalid files also in itself.
     left: usize,
     depth: usize,
+    /// `Depth`: number of arrays, sets and dictionaries that contain each other.
+    nesting: usize,
 }
 
-/// Arrays that contain each other can't be nested deeper than this.
+/// Objects with the size of other objects can't be nested deeper than this.
 const MAX_DEPTH: usize = 1000;
 
 /// Access routines to read various-sized integer values.
@@ -261,31 +263,43 @@ impl Objects {
             }
             // array, set or dict: these types store a list of references
             10 | 12 | 13 => {
-                let num = if kind == 13 { size.checked_mul(2)? } else { size };
-                let buff = self.raf.read_exact(num.checked_mul(self.ref_size)?)?;
-                let mut refs = Vec::new();
-                for i in 0..num {
-                    let n = read_int(&buff, i * self.ref_size, self.ref_size)?.to_num();
-                    if n >= self.table.len() as f64 {
-                        return Some(0.into());
-                    }
-                    refs.push(self.table[n as usize]);
+                if self.nesting >= 100 {
+                    et.warn("Deep recursion in PLIST");
+                    return None;
                 }
-                if kind == 13 {
-                    return self.extract_dict(et, &refs, parent);
-                }
-                // extract the referenced objects
-                let mut list = Vec::new();
-                for pos in refs {
-                    if !self.raf.seek(pos, 0) {
-                        return None;
-                    }
-                    list.extend(self.extract(et, parent).filter(|v| !v.is_hash()));
-                }
-                Some(Value::list(list))
+                self.nesting += 1;
+                let val = self.extract_references(et, kind, size, parent);
+                self.nesting -= 1;
+                val
             }
             _ => None,
         }
+    }
+
+    /// The part of `ExtractObject` for an array, set or dictionary.
+    fn extract_references(&mut self, et: &mut ExifTool, kind: u8, size: i64, parent: Option<&Str>) -> Option<Value> {
+        let num = if kind == 13 { size.checked_mul(2)? } else { size };
+        let buff = self.raf.read_exact(num.checked_mul(self.ref_size)?)?;
+        let mut refs = Vec::new();
+        for i in 0..num {
+            let n = read_int(&buff, i * self.ref_size, self.ref_size)?.to_num();
+            if n >= self.table.len() as f64 {
+                return Some(0.into());
+            }
+            refs.push(self.table[n as usize]);
+        }
+        if kind == 13 {
+            return self.extract_dict(et, &refs, parent);
+        }
+        // extract the referenced objects
+        let mut list = Vec::new();
+        for pos in refs {
+            if !self.raf.seek(pos, 0) {
+                return None;
+            }
+            list.extend(self.extract(et, parent).filter(|v| !v.is_hash()));
+        }
+        Some(Value::list(list))
     }
 
     /// The part of `ExtractObject` for a dictionary, given the positions of the keys and after
@@ -398,7 +412,7 @@ fn read_offset_table(raf: Raf, tags: Option<Table>) -> Option<(Objects, i64)> {
         (0..num_obj).filter_map(|i| read_int(&buff, i * int_size, int_size)).map(|n| n.to_int()).collect();
     let top = *table.get(top_obj as usize)?;
     let left = table.len().saturating_mul(100).max(1_000_000);
-    Some((Objects { raf, ref_size, table, tags, is_date: false, left, depth: 0 }, top))
+    Some((Objects { raf, ref_size, table, tags, is_date: false, left, depth: 0, nesting: 0 }, top))
 }
 
 /// Extract information from a PLIST file (binary, XML or JSON format). Returns 1 on success, 0
@@ -494,10 +508,10 @@ mod tests {
     #[test]
     fn objects_that_contain_themselves() {
         assert_eq!(read(&plist(&[b"\xa1\x01", b"\x10\x05"])).unwrap(), "5");
-        assert_eq!(read(&plist(&[b"\xa2\x00\x00"])).unwrap(), "");
         let val = read(&plist(&[b"\xd1\x01\x00", b"Qk"])).unwrap();
-        assert_eq!(val.matches("{k=").count(), 500);
-        // (ExifTool would never finish this)
+        assert_eq!(val.matches("k=").count(), 99);
+        // (ExifTool would take almost forever for this)
+        assert!(read(&plist(&[b"\xa2\x00\x00"])).is_some());
         assert!(read(&plist(&[b"\xd2\x01\x01\x00\x00", b"Qk"])).is_some());
     }
 

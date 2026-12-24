@@ -37,6 +37,11 @@ pub fn process_rwz(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     if let Some(factor) = num::div(&orig_size, &get64u_sv(&header, 10)) {
         et.handle_tag(table, "CompressionFactor", factor);
     }
+    let orig_size = get64u(&header, 18) as u64;
+    if orig_size > 200_000_000 {
+        et.warn("Original file too large to extract metadata");
+        return 1;
+    }
     // check version numbers
     if version > IMPLEMENTED_VERSION {
         et.warn(format!("Version {version} Rawzor images not yet supported"));
@@ -61,7 +66,7 @@ pub fn process_rwz(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     };
     if get32u(&meta, 36) != 0 {
         et.set("DontValidateImageData", 1);
-        match read_metadata(&raf, &meta, get64u(&header, 18) as u64) {
+        match read_metadata(&raf, &meta, orig_size) {
             // extract original information by calling ExtractInfo recursively
             Ok(data) => et.extract_embedded(Raf::from_data(data)),
             Err(msg) => {
@@ -90,19 +95,17 @@ fn read_metadata(raf: &Raf, header: &[u8], orig_size: u64) -> Result<Str, &'stat
     let meta_size = get32u(header, 36);
     // validate the metadata header and read the compressed metadata
     let [end0, pos1, end1, pos2] = [0, 8, 16, 24].map(|p| i128::from(get64u(header, p) as u64));
-    let rest = i128::from(orig_size) - pos2;
-    let sorted = end0 <= pos1 && pos1 <= end1 && end1 <= pos2;
-    let data = raf
-        .read_exact(get32u(header, 40))
-        .filter(|_| sorted && end0 + (end1 - pos1) + rest == i128::from(meta_size))
-        .ok_or("Error reading image metadata")?;
+    let orig_size = i128::from(orig_size);
+    let rest = orig_size - pos2;
+    let sorted = end0 <= pos1 && pos1 <= end1 && end1 <= pos2 && pos2 <= orig_size;
+    let size = i128::from(meta_size);
+    let is_valid = sorted
+        && end0 + (end1 - pos1) + rest == size
+        && size + (pos1 - end0) + (pos2 - end1) == orig_size;
+    let data = raf.read_exact(get32u(header, 40)).filter(|_| is_valid).ok_or("Error reading image metadata")?;
     // uncompress the metadata
     let meta = bunzip2(&data, meta_size as usize).filter(|m| m.len() as i64 == meta_size).ok_or(DAMAGED)?;
-    // (don't try to create huge files if the sizes are wrong)
-    if pos2.max(orig_size.into()) > 1 << 31 {
-        return Err(DAMAGED);
-    }
-    let mut out: Vec<u8> = Vec::with_capacity(pos2.max(orig_size.into()) as usize);
+    let mut out: Vec<u8> = Vec::with_capacity(orig_size as usize);
     let part = |from: i128, len: i128| substr(&meta, from as i64, len as i64);
     out.extend_from_slice(part(0, end0));
     out.resize(out.len() + (pos1 - end0) as usize, 0);

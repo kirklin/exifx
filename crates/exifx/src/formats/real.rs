@@ -110,7 +110,7 @@ pub fn process_real_meta(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> 
         let mut val_pos = val_pos + pos;
         // validate what we have read so far
         let name_end = pos + 28 + name_len;
-        if size == 0 || pos + size > end || name_end > end || val_pos < name_end || val_pos + 4 > end {
+        if size < 28 || pos + size > end || name_end > end || val_pos < name_end || val_pos + 4 > end {
             break;
         }
         let mut tag = data.substr(pos + 28, name_len).before_null();
