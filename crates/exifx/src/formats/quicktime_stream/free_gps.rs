@@ -1117,7 +1117,7 @@ fn xgody(dir: &mut DirInfo, data: &Str, m: &Captures<'_>, table: Table) -> Fix {
         match m[1][0] {
             c @ (b'N' | b'S') => (fix.lat, fix.lat_ref) = (val, c),
             c @ (b'E' | b'W') => (fix.lon, fix.lon_ref) = (val, c),
-            b'x' | b'y' | b'z' => fix.acc.push(val),
+            b'x'..=b'z' => fix.acc.push(val),
             b'A' => fix.track = val, // (verified, but why 'A'?)
             // seen 'H' - one might expect altitude ('H'eight), but it doesn't fit
             // the sample data, so save all other information as an "Unknown_X" tag
