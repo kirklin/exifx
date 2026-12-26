@@ -27,6 +27,7 @@ jobs:
           - { target: x86_64-apple-darwin, os: macos-26-intel, run: true }
           - { target: x86_64-pc-windows-msvc, os: windows-latest, run: true }
           - { target: aarch64-pc-windows-msvc, os: windows-latest, run: false }
+          - { target: wasm32-wasip1, os: ubuntu-latest, run: false }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -52,7 +53,11 @@ jobs:
           # (programs for Windows that don't need the Visual C++ runtime)
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
           CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
-        run: cargo build --release --locked --bins --target "$TARGET"
+        run: |
+          case "$TARGET" in
+            wasm*) cargo build --profile wasm --locked --bin exifx --target "$TARGET" ;;
+            *) cargo build --release --locked --bins --target "$TARGET" ;;
+          esac
       - name: Try the program
         if: matrix.run
         run: |
@@ -63,9 +68,20 @@ jobs:
         run: |
           exe=; case "$TARGET" in *windows*) exe=.exe ;; esac
           mkdir "$NAME"
-          cp "target/$TARGET/release/exifx$exe" "target/$TARGET/release/build_geolocation$exe" "$NAME"
+          case "$TARGET" in
+            wasm*) cp "target/$TARGET/wasm/exifx.wasm" wasm/exifx.mjs "$NAME" ;;
+            *) cp "target/$TARGET/release/exifx$exe" "target/$TARGET/release/build_geolocation$exe" "$NAME" ;;
+          esac
           cp -r README.md LICENSE NOTICE docs/exifx.1 arg_files fmt_files "$NAME"
           if [ -n "$exe" ]; then 7z a "$NAME.zip" "$NAME"; else tar -czf "$NAME.tar.gz" "$NAME"; fi
+      - name: Try WebAssembly
+        if: matrix.target == 'wasm32-wasip1'
+        run: |
+          mkdir try && cp tests/images/ExifTool.jpg try/a.jpg && cd try
+          node "../$NAME/exifx.mjs" -Artist=Ada a.jpg
+          node "../$NAME/exifx.mjs" -G -Make -Model -Artist a.jpg | tee result.txt
+          grep -q "Canon PowerShot A5" result.txt
+          test "$(node "../$NAME/exifx.mjs" -s3 -Artist - < a.jpg)" = Ada
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.NAME }}
