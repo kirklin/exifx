@@ -9,6 +9,7 @@ use super::{globals, ExifTool};
 use super::binary::init_order;
 use super::modules::{self, require};
 use super::tag::{Groups, GroupsRef, TagId, TagInfo, TagRef};
+use crate::sys::system::is_like_exiftool;
 use crate::tables::index;
 use crate::tables::def::{CheckFn, ConvFn, Data, Def, Id, LangFn, Namespace, ProcessFn, SubDir, TableDef, Tag, WriteFn};
 use crate::value::{Str, Value};
@@ -677,6 +678,9 @@ fn load_table(def: &'static TableDef) -> Option<Table> {
         }
     }
     let t = Table::leak(new_table(def));
+    if name == "Extra" && is_like_exiftool() {
+        t.remove("ExifxVersion");
+    }
     if t.group(0) == "XMP" || t.namespace().is_some() {
         // initialize some XMP table defaults
         require("XMP");

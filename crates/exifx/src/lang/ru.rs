@@ -1066,6 +1066,7 @@ pub static WORDS: Language = &[
         ("Little-endian (Intel, II)", "Порядок от младшего к старшему (Intel, II)"),
     ])),
     ("ExifVersion", name("Версия Exif")),
+    ("ExifxVersion", name("Версия exifx")),
     ("ExpandFilm", name("Expand – Плёнка")),
     ("ExpandFilterLens", name("Expand – Фильтр объектива")),
     ("ExpandFlashLamp", name("Expand – Вспышка")),

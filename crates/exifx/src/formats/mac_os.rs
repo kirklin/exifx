@@ -603,7 +603,7 @@ mod tests {
         ];
         assert_eq!(read(&mut ExifTool::new(), process_mac_os, data.clone()), tags);
         data.pop();
-        assert_eq!(read(&mut ExifTool::new(), process_mac_os, data), ["ExifTool:Warning=Truncated record"]);
+        assert_eq!(read(&mut ExifTool::new(), process_mac_os, data), ["exifx:Warning=Truncated record"]);
     }
 
     #[test]

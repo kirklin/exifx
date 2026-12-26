@@ -396,7 +396,7 @@ mod tests {
         );
         assert_eq!(
             read(&[JPG], &names, &[image, image, video], nums(&[0, 20, 22]), Value::Undef).2,
-            r"Google:GainMapImage=REF<\xff\xd8\xff\xdbjjjjjjjjjjjjjjjj>; ExifTool:Warning=[minor] Error reading MotionPhoto video/mp4 from trailer"
+            r"Google:GainMapImage=REF<\xff\xd8\xff\xdbjjjjjjjjjjjjjjjj>; exifx:Warning=[minor] Error reading MotionPhoto video/mp4 from trailer"
         );
         // unusual lengths
         let names = ["Primary", "GainMap", "Clip"];
@@ -408,9 +408,9 @@ mod tests {
             read_odd("abc", "-5"),
             (1, 15, format!("Google:GainMapImage=REF<{cut}>; Google:ClipVideo=REF<{cut}>"))
         );
-        assert!(read_odd("20", "-3").2.starts_with(r"Google:GainMapImage=REF<\x00\x00\x00\x18ftypmp42mmmm>; ExifTool:W"));
+        assert!(read_odd("20", "-3").2.starts_with(r"Google:GainMapImage=REF<\x00\x00\x00\x18ftypmp42mmmm>; exifx:W"));
         assert_eq!(read_odd("inf", "4").0, 0);
-        let error = "ExifTool:Warning=[minor] Error reading GainMap image/jpeg from trailer";
+        let error = "exifx:Warning=[minor] Error reading GainMap image/jpeg from trailer";
         assert_eq!(read(&[JPG], &names, &[image, image], 21.into(), Value::Undef), (0, 0, error.into()));
     }
 }

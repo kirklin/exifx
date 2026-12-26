@@ -10,6 +10,7 @@ use super::table::{composite_id, make_tag_name, table, table_of};
 use super::tag::{TagId, TagRef};
 use crate::formats::xmp::add_flattened_tags;
 use crate::regex::Variable;
+use crate::sys::system::is_like_exiftool;
 use crate::tables::{index, mwg};
 use crate::tables::def::{Def, Info, TableDef};
 use crate::value::Str;
@@ -248,6 +249,9 @@ pub fn tag_exists(tag: impl AsRef<[u8]>) -> bool {
     // (this one is only added when it is requested)
     if tag.eq_ignore_ascii_case(b"Validate") {
         return true;
+    }
+    if tag.eq_ignore_ascii_case(b"ExifxVersion") {
+        return !is_like_exiftool();
     }
     let has_tag = |table: &'static TableDef| {
         let is_same = |found: Found| match found.name.eq_ignore_ascii_case(tag) {

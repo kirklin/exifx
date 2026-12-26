@@ -4,7 +4,7 @@
 use super::{globals, ExifTool};
 use super::modules::load_writer;
 use super::table::{get_tag_table, Table};
-use super::tag::{TagId, TagRef};
+use super::tag::{known_group, own_group, TagId, TagRef};
 use crate::tables;
 use crate::formats::xmp::add_flattened_tags;
 use crate::regex::Regex;
@@ -132,6 +132,7 @@ impl GroupPattern {
 
 fn group_patterns(groups: &[u8]) -> Vec<GroupPattern> {
     let pattern = |name: &[u8]| {
+        let name = known_group(name);
         if name.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
             GroupPattern::Name(name.into())
         } else {
@@ -211,7 +212,8 @@ fn id_group(tag: &TagRef, hex_ids: bool) -> Str {
 pub fn get_delete_groups() -> Vec<Str> {
     super::binary::init_order();
     let lists = [tables::writer::DEL_GROUPS, tables::writer::DEL_GROUP2];
-    let mut groups: Vec<Str> = lists.concat().into_iter().map(Str::from).collect();
+    let own = |group: &'static str| if group == "ExifTool" { own_group() } else { group };
+    let mut groups: Vec<Str> = lists.concat().into_iter().map(|g| own(g).into()).collect();
     groups.sort_by_cached_key(|g| g.to_ascii_lowercase());
     groups
 }

@@ -73,6 +73,39 @@ fn version_and_status() {
 }
 
 #[test]
+fn own_version_and_group() {
+    let version = env!("CARGO_PKG_VERSION");
+    let image = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/images/Canon.jpg");
+    let out = |args: &[&str]| text(&run(&[args, &[image]].concat()).stdout);
+    let expected = format!("[exifx] ExifToolVersion: 13.71\n[exifx] ExifxVersion: {version}\n");
+    assert!(out(&["-G", "-S"]).starts_with(&(expected.clone() + "[File] FileName: Canon.jpg\n")));
+    // the name of the group in ExifTool can be used, too
+    for group in ["-exifx:all", "-ExifTool:all", "-exiftool:all", "-1ExifTool:all", "-2ExifTool:all"] {
+        assert_eq!(out(&["-G", "-S", group]), expected, "{group}");
+    }
+    assert!(out(&["-G", "-S", "--ExifTool:all"]).starts_with("[File] FileName: Canon.jpg\n"));
+    assert_eq!(out(&["-p", "$ExifTool:ExifToolVersion ${exifx:ExifxVersion}"]), format!("13.71 {version}\n"));
+    assert_eq!(out(&["-s3", "-if", "$ExifTool:ExifxVersion", "-FileName"]), "Canon.jpg\n");
+    assert_eq!(out(&["-lang", "zh-cn", "-ExifxVersion"]), format!("exifx 版本                      : {version}\n"));
+    for group in ["exifx", "ExifTool", "0ExifTool", "1exiftool"] {
+        let option = format!("IgnoreGroups={group}");
+        assert!(out(&["-G", "-S", "-api", &option]).starts_with("[File] FileName: Canon.jpg\n"), "{group}");
+        // copy the value to another tag
+        let rule = format!("-XMP-dc:Source<{group}:ExifxVersion");
+        let copy = exifx(&["-tagsFromFile", image, &rule, "-o", "-", image]).output().unwrap();
+        let mut read = exifx(&["-s3", "-XMP-dc:Source", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        read.stdin.take().unwrap().write_all(&copy.stdout).unwrap();
+        assert_eq!(text(&read.wait_with_output().unwrap().stdout), format!("{version}\n"), "{group}");
+    }
+    let groups = text(&run(&["-listg1"]).stdout);
+    let has = |name: &str| groups.split_whitespace().any(|g| g == name);
+    assert!(has("exifx") && !has("ExifTool"), "{groups}");
+    // without the differences
+    let out = exifx(&["-G", "-S", "-ExifTool:all", image]).env("EXIFX_LIKE_EXIFTOOL", "1").output().unwrap();
+    assert_eq!(text(&out.stdout), "[ExifTool] ExifToolVersion: 13.71\n");
+}
+
+#[test]
 fn session_through_a_pipe() {
     let dir = Dir::new("session");
     let file = dir.file("a.txt", "one line\n");

@@ -82,7 +82,7 @@ fn namespaces() {
 #[test]
 fn text() {
     let xmp = "<a:l xmlns:a='http://a/'><![CDATA[x<y&lt;]]>&lt;</a:l><a:c><!-- c -->z<!---->";
-    let error = "ExifTool:Warning=XMP format error (no closing tag for a:c)";
+    let error = "exifx:Warning=XMP format error (no closing tag for a:c)";
     assert_eq!(extract_property(xmp), format!("XMP-a:TagL=x<y&lt;<; {error}"));
     assert_eq!(extract_property(&format!("{xmp}</a:c>")), "XMP-a:TagL=x<y&lt;<; XMP-a:TagC=z");
     let xmp = "<a:r xmlns:a='http://a/' rdf:resource='xyz'/><a:e/><a:f>  </a:f>";

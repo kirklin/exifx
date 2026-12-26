@@ -97,10 +97,11 @@ struct Outcome {
     err: Vec<u8>,
 }
 
-/// Run exifx with only these environment variables.
+/// Run exifx with only these environment variables, and without the tag that ExifTool doesn't have.
 fn run(args: &[Vec<u8>], dir: &Path, vars: &BTreeMap<OsString, OsString>, input: Option<Vec<u8>>) -> Outcome {
     let mut c = Command::new(env!("CARGO_BIN_EXE_exifx"));
     c.args(args.iter().map(|a| OsString::from_vec(a.clone()))).current_dir(dir).env_clear().envs(vars);
+    c.env("EXIFX_LIKE_EXIFTOOL", "1");
     c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     let writer = child.stdin.take().zip(input).map(|(mut stdin, input)| {

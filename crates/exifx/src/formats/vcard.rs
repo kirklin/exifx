@@ -399,7 +399,7 @@ mod tests {
             "VCard:PhotoJpeg=REF<\\x00\\x01\\x02\\x03\\x04>",
             "VCard:LogoImagePng=REF<\\x89PNG\\x0d\\x0a\\x1a\\x0a>",
             "VCard:Note=caf\\xc3\\xa9\\x0a=",
-            "ExifTool:Warning=Invalid line in vCard file",
+            "exifx:Warning=Invalid line in vCard file",
             "VCard:AddressHome=;;Street 1;City",
             "VCard:AddressHomeLabel=a\\x0ab",
             "VCard:Categories=[a,b,c]",
@@ -408,7 +408,7 @@ mod tests {
         assert_eq!(vcard(data), tags);
         // continued lines, and a second card without end
         let data = "BEGIN:VCARD\nFN:a\n  b\n\tc\nEND:VCARD\nBEGIN:VCARD\nFN:d";
-        let tags = ["VCard:FormattedName=a bc", "VCard:FormattedName (1)=d", "ExifTool:Warning=Missing vCard end"];
+        let tags = ["VCard:FormattedName=a bc", "VCard:FormattedName (1)=d", "exifx:Warning=Missing vCard end"];
         assert_eq!(vcard(data), tags);
     }
 

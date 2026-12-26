@@ -569,6 +569,7 @@ pub static WORDS: Language = &[
     ("ExifOffset", name("Puntero Exif IFD")),
     ("ExifToolVersion", name("Versión ExifTool")),
     ("ExifVersion", name("Versión Exif")),
+    ("ExifxVersion", name("Versión exifx")),
     ("ExpandFilm", name("Película Expandida")),
     ("ExpandFilterLens", name("Filtro Objetivo Expandida")),
     ("ExpandFlashLamp", name("Lampara Flash Expandida")),

@@ -9,6 +9,7 @@
 //! Those with simple values can also be reached by their name with [`TagInfo::get`] and [`TagInfo::set`].
 
 use super::table::Table;
+use crate::sys::system::is_like_exiftool;
 use crate::tables::Cx;
 use crate::tables::def::{Attr, CondFn, Conv, ConvFn, CountFn, Data, Id, Info, SubDir};
 use crate::value::{Str, Value};
@@ -196,6 +197,17 @@ impl From<&TagId> for TagId {
 pub struct Groups([RefCell<Option<Str>>; 3]);
 
 pub type GroupsRef = Rc<Groups>;
+
+/// Name of the groups of what comes from this program and not from the file: versions, warnings, places and so on. The
+/// tables have the name that these groups have in ExifTool, which is "ExifTool".
+pub fn own_group() -> &'static str {
+    if is_like_exiftool() { "ExifTool" } else { "exifx" }
+}
+
+/// The name of a group that the user has given. "ExifTool" is another name for [`own_group`].
+pub fn known_group(name: &[u8]) -> &[u8] {
+    if name.eq_ignore_ascii_case(b"ExifTool") && !is_like_exiftool() { own_group().as_bytes() } else { name }
+}
 
 impl Groups {
     pub fn new(g0: Option<Str>, g1: Option<Str>, g2: Option<Str>) -> Groups {
@@ -500,6 +512,7 @@ impl TagInfo {
         }
         let text = |s: &'static str| Str::from_static(s.as_bytes());
         let group = |family: usize, name: &'static str| {
+            let name = if name == "ExifTool" { own_group() } else { name };
             t.groups.borrow_mut().get_or_insert_default().set(family, text(name));
         };
         let mut is_maker_note = false;

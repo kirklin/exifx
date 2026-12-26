@@ -310,11 +310,13 @@ fn is_portable(line: &str) -> bool {
 
 /// Run the commands in a file, and compare the output. `test` is the name of the test.
 fn check(test: &str, file: &str) {
-    // the results for local times must not depend on the computer
-    if std::env::var("TZ").as_deref() != Ok(TIME_ZONE) {
+    // the results for local times must not depend on the computer, and ExifTool doesn't have the tag ExifxVersion
+    let is_set = |name: &str, value: &str| std::env::var(name).as_deref() == Ok(value);
+    if !is_set("TZ", TIME_ZONE) || !is_set("EXIFX_LIKE_EXIFTOOL", "1") {
         let program = std::env::current_exe().expect("the path of this program");
         let args = ["--nocapture", "--exact", test];
-        let status = std::process::Command::new(program).env("TZ", TIME_ZONE).args(args).status();
+        let mut command = std::process::Command::new(program);
+        let status = command.env("TZ", TIME_ZONE).env("EXIFX_LIKE_EXIFTOOL", "1").args(args).status();
         assert!(status.is_ok_and(|s| s.success()), "other results than ExifTool (see above)");
         return;
     }

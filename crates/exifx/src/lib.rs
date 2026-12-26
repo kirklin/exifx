@@ -302,3 +302,6 @@ pub use write::writer::{Dest, SetArg, SetOpts};
 
 /// Version of ExifTool that this corresponds to.
 pub const EXIFTOOL_VERSION: &str = "13.71";
+
+/// Version of exifx.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

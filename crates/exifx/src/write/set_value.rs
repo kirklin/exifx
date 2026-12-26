@@ -16,7 +16,7 @@ use crate::engine::info::is_same_id;
 use crate::engine::lookup::{find_tags, tag_exists};
 use crate::engine::modules::{is_loaded, load_writer};
 use crate::engine::table::table;
-use crate::engine::tag::TagRef;
+use crate::engine::tag::{known_group, own_group, TagRef};
 use crate::engine::value::ValueType;
 use crate::formats::xmp_struct::serialize_struct;
 use crate::regex::Regex;
@@ -171,7 +171,7 @@ impl Wanted {
             // separate family number and group name
             let (digits, name) = part.split_at(part.iter().take_while(|b| b.is_ascii_digit()).count());
             let family = (!digits.is_empty()).then(|| Value::from(digits).to_int());
-            let lc = lower(name);
+            let lc = lower(known_group(name));
             if let Some(id) = lc.strip_prefix(b"id-") {
                 // family 7 is a tag ID (the case is preserved)
                 if !matches!(digits, b"" | b"7") {
@@ -184,7 +184,7 @@ impl Wanted {
             match family {
                 Some(3..) => return None,
                 Some(2) => want.has_family2 = true,
-                None if tables::writer::FAMILY2GROUPS.has(&lc) => want.has_family2 = true,
+                None if tables::writer::FAMILY2GROUPS.has(&lc) || lc == own_group() => want.has_family2 = true,
                 _ => {}
             }
             // save group/family unless '*' or 'all'
@@ -533,8 +533,8 @@ impl ExifTool {
                 groups.push(want.to_ascii_uppercase().into());
             }
             if groups.is_empty() {
-                let is_group2 = |group: &&str| is_match(&Str::from(*group)).unwrap_or(false);
-                if tables::writer::DEL_GROUP2.iter().any(is_group2) {
+                let is_group2 = |group: &str| is_match(&Str::from(group)).unwrap_or(false);
+                if tables::writer::DEL_GROUP2.iter().any(|g| is_group2(g)) || is_group2(own_group()) {
                     return None;
                 }
                 return Some((0, Some(strcat!["Not a deletable group: ", want])));

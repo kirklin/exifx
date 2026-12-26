@@ -12,9 +12,9 @@ use super::options::{split_tag_arg, to_list};
 use super::raf::Raf;
 use super::stack::{Level, MAX_FILES, TOO_DEEP};
 use super::table::{get_tag_table, Table};
-use crate::EXIFTOOL_VERSION;
+use crate::{EXIFTOOL_VERSION, VERSION};
 use crate::sys::stat::Stat;
-use crate::sys::system::{is_mac, is_windows};
+use crate::sys::system::{is_like_exiftool, is_mac, is_windows};
 use crate::value::{Str, Value};
 use crate::value::num::to_num_warn;
 use rustc_hash::FxHashSet;
@@ -418,6 +418,9 @@ impl ExifTool {
         let want = |et: &ExifTool, tag: &str| all || et.call.wants(tag);
         // return our version number
         self.found_tag("ExifToolVersion", EXIFTOOL_VERSION);
+        if !is_like_exiftool() {
+            self.found_tag("ExifxVersion", VERSION);
+        }
         if want(self, "now") {
             let now = self.time_now(true);
             self.found_tag("Now", now);

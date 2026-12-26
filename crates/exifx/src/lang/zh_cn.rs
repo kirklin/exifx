@@ -119,6 +119,7 @@ pub static WORDS: Language = &[
     ("ExifOffset", name("Exif IFD 指针")),
     ("ExifToolVersion", name("ExifTool 版本")),
     ("ExifVersion", name("Exif 版本")),
+    ("ExifxVersion", name("exifx 版本")),
     ("ExpandFilm", name("胶片扩展")),
     ("ExpandFilterLens", name("滤镜扩展")),
     ("ExpandFlashLamp", name("闪光灯扩展")),

@@ -104,6 +104,13 @@ pub static EXTRA: TableDef = TableDef {
             DelCheck(|_, _| "Can't delete".into()),
             PrintText(&[("II", "Little-endian (Intel, II)"), ("MM", "Big-endian (Motorola, MM)")]),
         ]),
+        // (ExifTool doesn't have this tag. The name of the group is changed when the tag is used)
+        key("ExifxVersion", "", &[
+            Description("exifx Version Number"),
+            Group0("ExifTool"),
+            Group1("ExifTool"),
+            Group2("ExifTool"),
+        ]),
         key("FileAccessDate", "", &[
             Description("File Access Date/Time"),
             Group1("System"),

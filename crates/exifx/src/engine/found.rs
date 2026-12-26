@@ -5,7 +5,7 @@ use super::{addr, filetype, globals, ExifTool};
 use super::binary::{byte_order, get16u, read_value_rat, set_byte_order, set_order, toggle_byte_order};
 use super::dirinfo::{DirInfo, Parms};
 use super::table::{add_tag_to_table, capitalize_words, get_tag_table, remove_illegal, Table};
-use super::tag::{TagId, TagInfo, TagRef};
+use super::tag::{own_group, TagId, TagInfo, TagRef};
 use crate::value::ToSize;
 use crate::{groups, strcat};
 use crate::tables::Cx;
@@ -74,7 +74,7 @@ impl ExifTool {
                     // make temporary definition if tag doesn't exist in Extra
                     // (not advised to do this since the tag won't show in list)
                     let t = TagInfo::new(&name);
-                    t.set_groups(groups!(0 => "ExifTool", 1 => "ExifTool", 2 => "ExifTool"));
+                    t.set_groups(groups!(0 => own_group(), 1 => own_group(), 2 => own_group()));
                     t.into_ref()
                 });
                 if self.verbose() != 0 {

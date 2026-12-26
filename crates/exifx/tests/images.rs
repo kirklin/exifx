@@ -135,10 +135,12 @@ fn test_images() {
     let text = std::fs::read_to_string(tests_dir().join("images.txt")).unwrap().replace("\r\n", "\n");
     let mut images = read_expected(&text);
     images.retain(|i| is_wanted(&i.name));
-    // the results for local times must not depend on the computer
-    if std::env::var("TZ").as_deref() != Ok("UTC") {
+    // the results for local times must not depend on the computer, and the groups have the names of ExifTool
+    let is_set = |name: &str, value: &str| std::env::var(name).as_deref() == Ok(value);
+    if !is_set("TZ", "UTC") || !is_set("EXIFX_LIKE_EXIFTOOL", "1") {
         let program = std::env::current_exe().expect("the path of this program");
-        let status = std::process::Command::new(program).env("TZ", "UTC").args(["--nocapture", "test_images"]).status();
+        let mut command = std::process::Command::new(program);
+        let status = command.env("TZ", "UTC").env("EXIFX_LIKE_EXIFTOOL", "1").args(["--nocapture", "test_images"]).status();
         assert!(status.is_ok_and(|s| s.success()), "the results have changed (see above)");
         return;
     }

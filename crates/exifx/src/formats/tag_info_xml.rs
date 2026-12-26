@@ -6,7 +6,7 @@ use crate::engine::{files, globals, ExifTool};
 use crate::engine::lists::load_all_tables;
 use crate::engine::out::OutFile;
 use crate::engine::table::{make_description, Table};
-use crate::engine::tag::TagRef;
+use crate::engine::tag::{known_group, TagRef};
 use crate::formats::xmp::{add_flattened_tags, escape_xml, full_escape_xml};
 use crate::lang::{LANGUAGES, Language, Translation};
 use crate::regex::Regex;
@@ -77,7 +77,7 @@ pub fn write(file: Option<&Str>, group: Option<&Str>, contents: &Contents) -> bo
 fn group_patterns(group: &Str) -> Vec<Regex> {
     let end = group.iter().rposition(|&b| b != b':').map_or(0, |i| i + 1);
     let pattern = |name: &[u8]| {
-        let exact = Regex::new(&[b"^", name, b"$"].concat(), "i");
+        let exact = Regex::new(&[b"^", known_group(name), b"$"].concat(), "i");
         // (nothing matches if the name isn't a valid expression)
         exact.or_else(|_| Regex::new(b"(?!)", "")).ok()
     };

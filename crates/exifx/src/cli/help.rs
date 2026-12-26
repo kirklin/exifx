@@ -184,7 +184,7 @@ impl Parser<'_> {
             return;
         }
         out.write(format!("ExifTool version {version}\n"));
-        out.write(format!("exifx version {}\n", env!("CARGO_PKG_VERSION")));
+        out.write(format!("exifx version {}\n", crate::VERSION));
         let platform = match std::env::consts::OS {
             "macos" => "darwin",
             "windows" => "MSWin32",

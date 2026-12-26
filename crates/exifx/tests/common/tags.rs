@@ -57,9 +57,9 @@ pub fn read(file: &str, options: &str) -> Found {
 /// Is this a line of the verbose output that depends on the file system or the version?
 fn is_variable(line: &[u8]) -> bool {
     let Some(name) = line.strip_prefix(b"  ").and_then(|l| l.split(|&c| c == b' ').next()) else { return false };
-    let names: [&[u8]; 8] = [
-        b"ExifToolVersion", b"FileName", b"Directory", b"FileModifyDate", b"FileAccessDate", b"FileCreateDate",
-        b"FileInodeChangeDate", b"FilePermissions",
+    let names: [&[u8]; 9] = [
+        b"ExifToolVersion", b"ExifxVersion", b"FileName", b"Directory", b"FileModifyDate", b"FileAccessDate",
+        b"FileCreateDate", b"FileInodeChangeDate", b"FilePermissions",
     ];
     names.contains(&name)
 }
@@ -68,7 +68,7 @@ fn is_variable(line: &[u8]) -> bool {
 /// version.
 fn describe(et: &mut ExifTool, key: &Str) -> Option<Tag> {
     let mut groups = et.get_all_groups_of(key, false);
-    if groups.get(1).is_some_and(|g| *g == "System") || *key == "ExifToolVersion" {
+    if groups.get(1).is_some_and(|g| *g == "System") || *key == "ExifToolVersion" || *key == "ExifxVersion" {
         return None;
     }
     let both = et.get_value(key, Some(ValueType::Both));

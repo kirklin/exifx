@@ -13,6 +13,7 @@ use crate::engine::convert::valid_tag_name;
 use crate::engine::extract::Source;
 use crate::engine::info::{get_tag_name, is_same_id, wildcard_expression, Info};
 use crate::engine::insert::Missing;
+use crate::engine::tag::known_group;
 use crate::engine::value::ValueType;
 use crate::regex::{Regex, Variable};
 use crate::value::{Str, Value};
@@ -709,7 +710,7 @@ fn select(
                 }
             }
             if name != "*" && name != "all" {
-                selection.groups.push((family, name));
+                selection.groups.push((family, known_group(&name).into()));
             }
         }
     }

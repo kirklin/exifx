@@ -4,7 +4,7 @@
 
 use super::{EtHandle, ExifTool, TagExtra};
 use super::table::make_description;
-use super::tag::{Groups, GroupsRef, TagId, TagRef};
+use super::tag::{known_group, own_group, Groups, GroupsRef, TagId, TagRef};
 use super::value::{do_escape, ValueType};
 use crate::lang::Language;
 use crate::regex::{Regex, Variable};
@@ -491,7 +491,7 @@ impl GroupPattern {
             let any = name == b"*" || name == b"all";
             return GroupPattern { name, family: Some(7), any };
         }
-        let mut name = name.to_ascii_lowercase();
+        let mut name = known_group(name).to_ascii_lowercase();
         let any = name == b"*" || name == b"all";
         if name == b"copy0" {
             name.clear(); // accept 'Copy0' for primary tag
@@ -570,12 +570,13 @@ impl GroupFilter {
             for g in super::options::to_list(val) {
                 // groups have priority in order they were specified
                 order += 1;
+                let own = |g: &[u8]| if g == b"ExifTool" { own_group().into() } else { Str::from(g) };
                 match g.strip_prefix(b"-") {
                     // excluded group begins with '-'
-                    Some(g) => f.wanted[i].1.insert(g.into(), 0),
+                    Some(g) => f.wanted[i].1.insert(own(g), 0),
                     None => {
                         f.all = false;
-                        f.wanted[i].1.insert(g, order)
+                        f.wanted[i].1.insert(own(&g), order)
                     }
                 };
             }

@@ -5,6 +5,8 @@
 pub use sys::{is_in_group, user_id};
 pub use sys::{group_name, group_number, home_directory, user_name, user_number};
 
+use std::sync::OnceLock;
+
 /// Does this program run on Windows? Many names and messages are different there.
 pub fn is_windows() -> bool {
     cfg!(windows) || simulated() == Some("windows")
@@ -20,12 +22,19 @@ pub fn process_id() -> u32 {
     if cfg!(target_os = "wasi") { 1 } else { std::process::id() }
 }
 
+/// With the environment variable `EXIFX_LIKE_EXIFTOOL=1`, the tag with the version of exifx doesn't exist and the group
+/// "exifx" is called "ExifTool", so the output is exactly that of ExifTool. The tests need this to compare them.
+pub fn is_like_exiftool() -> bool {
+    static IS_LIKE: OnceLock<bool> = OnceLock::new();
+    *IS_LIKE.get_or_init(|| std::env::var_os("EXIFX_LIKE_EXIFTOOL").is_some_and(|v| v == "1"))
+}
+
 /// Tests can check what the program does on another system: a debug build behaves like the one that is named by the
 /// environment variable `EXIFX_SYSTEM`, as far as this is possible.
 fn simulated() -> Option<&'static str> {
     #[cfg(debug_assertions)]
     {
-        static SYSTEM: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        static SYSTEM: OnceLock<Option<String>> = OnceLock::new();
         SYSTEM.get_or_init(|| std::env::var("EXIFX_SYSTEM").ok()).as_deref()
     }
     #[cfg(not(debug_assertions))]
