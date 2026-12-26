@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `PhaseOne.pm`.
 
+use crate::value::ToSize;
 use crate::tables;
 use crate::engine::ExifTool;
 use crate::engine::binary::{format_size, get32u, put32, read_value, set32, set_byte_order};
@@ -95,7 +96,7 @@ impl Ifd {
         // (format code only for the 16-byte IFD entry)
         let format_size = if self.entry_size == 16 { get32u(data, pos + 4) } else { 1 };
         let format = match self.entry_size {
-            16 => tables::phase_one::FORMAT_NAME.get(format_size as usize).copied().flatten(),
+            16 => tables::phase_one::FORMAT_NAME.get(format_size.to_size()).copied().flatten(),
             _ => Some("undef"),
         };
         Entry {

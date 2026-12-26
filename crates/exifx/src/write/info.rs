@@ -4,6 +4,7 @@
 use super::files::get_new_file_name;
 use super::new_value::NvRef;
 use super::writer::Dest;
+use crate::value::ToSize;
 use crate::engine::{filetype, ExifTool};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::extract::Source;
@@ -690,7 +691,7 @@ impl ExifTool {
             }
             // seek back to original position in files for next try
             seek_ok = raf.seek(in_pos, 0);
-            if out.with_mem(|d| d.truncate(out_pos as usize)).is_none() {
+            if out.with_mem(|d| d.truncate(out_pos.to_size())).is_none() {
                 out.seek(0, 0);
             }
         }

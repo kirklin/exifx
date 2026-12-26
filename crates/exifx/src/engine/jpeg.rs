@@ -18,6 +18,7 @@ use super::raf::Raf;
 use super::table::{table, Table};
 use super::value::ValueType;
 use super::verbose::{hex_dump, DumpOpts};
+use crate::value::ToSize;
 use crate::{outf, strcat, tables};
 use crate::formats::{jpeg_digest, panasonic};
 use crate::value::{LookUp, Str, Value};
@@ -721,7 +722,7 @@ impl Reader {
                     if let Some(h) = &mut et.image_hash {
                         h.add(&[0xff, m]);
                         h.add(&before);
-                        h.add(&vec![0xff; found.padding as usize]);
+                        h.add(&vec![0xff; found.padding.to_size()]);
                     }
                     self.hash_size += skipped + 2;
                 }

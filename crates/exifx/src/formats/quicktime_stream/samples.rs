@@ -6,6 +6,7 @@
 
 use super::{found_something, process_free_gps, set_gps_date_time, stream_table, MPH_TO_KPH};
 use super::text::process_text;
+use crate::value::ToSize;
 use crate::{rx, strcat};
 use crate::engine::ExifTool;
 use crate::engine::binary::{be16, be32, get16u, get32s, get32u, get8u, le32, read_value, read_values, set_order, Order};
@@ -245,7 +246,7 @@ pub fn parse_tag(et: &mut ExifTool, tag: &[u8], data: &Str) {
                 num::warn_undef_var("$sz", "numeric eq (==)");
             }
             tables(et).size = Some(match (size, count) {
-                (1.., Some(count)) => Sizes::Same { size, count: count as usize },
+                (1.., Some(count)) => Sizes::Same { size, count: count.to_size() },
                 (1.., None) => {
                     num::warn_undef_var("$num", "repeat (x)");
                     Sizes::Each(Vec::new())

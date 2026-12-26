@@ -6,6 +6,7 @@ use super::binary::{byte_order, get16u, read_value_rat, set_byte_order, set_orde
 use super::dirinfo::{DirInfo, Parms};
 use super::table::{add_tag_to_table, capitalize_words, get_tag_table, remove_illegal, Table};
 use super::tag::{TagId, TagInfo, TagRef};
+use crate::value::ToSize;
 use crate::{groups, strcat};
 use crate::tables::Cx;
 use crate::tables::def::Conv;
@@ -112,7 +113,7 @@ impl ExifTool {
             let mut items = Vec::new();
             if let (Some(h), true) = (value.as_hash(), info.is_composite()) {
                 for (k, v) in h.iter() {
-                    let i = Value::Str(k.clone()).to_int() as usize;
+                    let i = Value::Str(k.clone()).to_int().to_size();
                     if items.len() <= i {
                         items.resize(i + 1, Value::Undef);
                     }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `MPEG.pm`: frame headers of MPEG-1 and MPEG-2 audio and video.
 
+use crate::value::ToSize;
 use crate::rx;
 use crate::engine::ExifTool;
 use crate::engine::binary::be32;
@@ -17,7 +18,7 @@ fn process_frame_header(et: &mut ExifTool, table: Table, words: &[i64]) {
     for id in ids {
         let Some((first, last)) = bit_range(&id) else { continue };
         let i = first / 32;
-        let word = words.get(i as usize).copied().unwrap_or_else(|| {
+        let word = words.get(i.to_size()).copied().unwrap_or_else(|| {
             num::warn_undef_var("$word", "right bitshift (>>)");
             0
         });

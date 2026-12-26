@@ -5,6 +5,7 @@ use super::{globals, Escape, ExifTool};
 use super::convert::{decode_bits, is_int};
 use super::info::split_group;
 use super::tag::TagRef;
+use crate::value::ToSize;
 use crate::tables::Cx;
 use crate::tables::def::Conv;
 use crate::unicode::wide;
@@ -430,7 +431,7 @@ impl ExifTool {
             .borrow()
             .iter()
             .filter(|(_, v)| v.is_defined() && !v.is_ref())
-            .map(|(k, v)| (Value::Str(k.clone()).to_int() as usize, v.to_str()))
+            .map(|(k, v)| (Value::Str(k.clone()).to_int().to_size(), v.to_str()))
             .collect();
         let count = keys.iter().map(|(i, _)| i + 1).max().unwrap_or(0);
         let [mut val, mut prt, mut raw] = [(); 3].map(|()| vec![Value::Undef; count]);
@@ -566,7 +567,7 @@ fn split_for_list(info: &TagRef, value: &Value) -> Vec<Value> {
     };
     let relist = info.get("Relist");
     let Some(relist) = relist.as_list() else { return items };
-    let get = |i: &Value| items.get(i.to_int() as usize).filter(|v| v.is_defined());
+    let get = |i: &Value| items.get(i.to_int().to_size()).filter(|v| v.is_defined());
     relist
         .iter()
         .filter_map(|old| match old {

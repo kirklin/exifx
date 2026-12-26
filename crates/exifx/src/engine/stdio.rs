@@ -118,6 +118,14 @@ fn file_of(stream: &impl std::os::windows::io::AsHandle) -> io::Result<File> {
     stream.as_handle().try_clone_to_owned().map(File::from)
 }
 
+/// A standard input or output. (WASI can't make another handle for the same file, so this is the only one, which is closed
+/// when it is dropped.)
+#[cfg(target_os = "wasi")]
+fn file_of(stream: &impl std::os::fd::AsRawFd) -> io::Result<File> {
+    // SAFETY: the standard streams are open
+    Ok(unsafe { std::os::fd::FromRawFd::from_raw_fd(stream.as_raw_fd()) })
+}
+
 /// The standard input as a file.
 pub fn input_file() -> io::Result<File> {
     file_of(&io::stdin())
@@ -206,6 +214,9 @@ pub fn output_of(command: &[u8]) -> io::Result<Output> {
         shell.raw_arg("/x/d/c \"").raw_arg(&*String::from_utf8_lossy(command)).raw_arg("\"");
         shell
     };
+    // (starting it fails if the system has no other programs)
+    #[cfg(target_os = "wasi")]
+    let mut shell = std::process::Command::new(&*String::from_utf8_lossy(command));
     shell.stdout(std::process::Stdio::piped()).spawn().map(Output)
 }
 
@@ -218,7 +229,7 @@ impl Read for Output {
 impl Drop for Output {
     fn drop(&mut self) {
         // (the program gets an error if it tries to write more)
-        drop(self.0.stdout.take());
+        self.0.stdout = None;
         let _ = self.0.wait();
     }
 }
@@ -261,6 +272,6 @@ pub fn end_after_broken_pipe(error: i32) {
         // SAFETY: this ends the program, or does nothing if the signal is ignored
         unsafe { libc::raise(libc::SIGPIPE) };
     }
-    #[cfg(windows)]
+    #[cfg(not(unix))]
     let _ = error == EPIPE;
 }

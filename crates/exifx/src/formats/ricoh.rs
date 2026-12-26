@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Ricoh.pm`.
 
+use crate::value::ToSize;
 use crate::rx;
 use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, set_byte_order};
@@ -201,7 +202,7 @@ struct Rmeta {
 
 /// `split /\0/, $data, $limit`
 fn split_strings(data: &Str, limit: i64) -> Vec<Str> {
-    if data.is_empty() { vec![] } else { data.splitn(limit as usize, |c| *c == 0).map(Str::from).collect() }
+    if data.is_empty() { vec![] } else { data.splitn(limit.to_size(), |c| *c == 0).map(Str::from).collect() }
 }
 
 /// Decode the standard RMETA tag directory.
@@ -273,7 +274,7 @@ fn rmeta_text(v: &Value, cx: &mut Cx<'_>) -> Value {
 /// Extract the tags of the RMETA directory.
 fn rmeta_tags(et: &mut ExifTool, dir: &DirInfo, tags: Table, meta: &Rmeta) {
     let mut value_pos = meta.value_pos;
-    for i in 0..meta.count as usize {
+    for i in 0..meta.count.to_size() {
         let id = meta.names.get(i).cloned().unwrap_or_default();
         let val = meta.values.get(i).cloned().unwrap_or_default();
         if id.is_empty() && val.is_empty() {

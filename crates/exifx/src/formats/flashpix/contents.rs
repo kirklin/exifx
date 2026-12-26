@@ -2,6 +2,7 @@
 //! The Contents stream of Flash and Scene7 vignette files.
 
 use super::State;
+use crate::value::ToSize;
 use crate::engine::ExifTool;
 use crate::engine::binary::le32;
 use crate::engine::dirinfo::DirInfo;
@@ -87,7 +88,7 @@ fn read_vignette(et: &mut ExifTool, data: &Str, table: Table) {
         return;
     }
     // (first 4 bytes seem to be number of objects, next 4 bytes are zero, then ICC size)
-    let size = le32(&rest, 13) as usize;
+    let size = le32(&rest, 13).to_size();
     rest = rest.slice(17..);
     if size != 0 && size < rest.len() {
         et.found_tag("ICC_Profile", rest.slice(..size));

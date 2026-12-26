@@ -96,7 +96,7 @@ pub fn repeat(text: impl Text, n: impl super::Operand) -> Value {
     }
     let text = text.text(OP);
     match text.len().checked_mul(usize::try_from(n).unwrap_or(0)) {
-        Some(size) if size < 1 << 40 => text.repeat(n.max(0) as usize).into(),
+        Some(size) if (size as u64) < 1 << 40 && isize::try_from(size).is_ok() => text.repeat(n.max(0) as usize).into(),
         _ => fail("Out of memory in perl:repeat"),
     }
 }

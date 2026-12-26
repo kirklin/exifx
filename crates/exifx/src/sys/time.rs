@@ -71,9 +71,15 @@ const DAY: i64 = 86400;
 /// Times that Perl accepts: their year fits in 32 bits.
 const TIME_RANGE: std::ops::RangeInclusive<i64> = -67_768_100_567_755_200..=67_767_976_233_316_800;
 
-/// Times for which Perl uses the C library: from 2 January of the year 0 on, or from 1970 to 2038 on Windows.
-const SYSTEM_TIMES: std::ops::RangeInclusive<i64> =
-    if cfg!(windows) { 0..=0x7fff_ffff } else { -62_167_104_000..=i64::MAX };
+/// Times for which Perl uses the C library: from 2 January of the year 0 on, or from 1970 to 2038 on Windows. (With WASI,
+/// only the changes of the time zones until 2037 are known.)
+const SYSTEM_TIMES: std::ops::RangeInclusive<i64> = if cfg!(windows) {
+    0..=0x7fff_ffff
+} else if cfg!(target_os = "wasi") {
+    -62_167_104_000..=0x7fff_ffff
+} else {
+    -62_167_104_000..=i64::MAX
+};
 
 /// `gmtime($time)`. If the time is out of range, for which Perl returns an empty list, all
 /// values are 0.
@@ -498,6 +504,9 @@ pub fn now() -> f64 {
 }
 
 // ---- the C library -------------------------------------------------------------
+
+#[cfg(target_os = "wasi")]
+use super::wasi::time as sys;
 
 #[cfg(unix)]
 mod sys {

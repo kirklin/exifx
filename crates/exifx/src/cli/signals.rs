@@ -40,7 +40,11 @@ pub fn remove_temporary_files() {
     }
 }
 
-pub use system::{ignore_during, install, interruptible, leave_to_worker, wait, Critical};
+#[cfg(target_os = "wasi")]
+use crate::sys::wasi::signals as system;
+#[cfg(not(target_os = "wasi"))]
+pub use system::{install, leave_to_worker};
+pub use system::{ignore_during, interruptible, wait, Critical};
 
 #[cfg(unix)]
 mod system {

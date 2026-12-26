@@ -8,6 +8,7 @@ use super::modules::require;
 use super::out::OutFile;
 use super::raf::Raf;
 use super::table::{get_tag_table, table, Table};
+use crate::value::ToSize;
 use crate::rx;
 use crate::formats::{bigtiff, geotiff};
 use crate::formats::sony::finish_arw;
@@ -352,7 +353,7 @@ impl ExifTool {
             if data.iter().any(|b| *b != 0) {
                 self.vprint(0, format!("  Preserving unknown trailer ({bytes} bytes)\n"));
                 // copy the trailer since it contains non-null data
-                let written = (left == size || out.write(vec![0; (size - left) as usize])) && out.write(&data);
+                let written = (left == size || out.write(vec![0; (size - left).to_size()])) && out.write(&data);
                 return written && copy_block(raf, out, left - n).is_ok() && found && is_whole;
             }
             left -= n;

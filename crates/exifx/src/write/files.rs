@@ -10,7 +10,7 @@ use crate::engine::table::table;
 use crate::formats::mac_os;
 use crate::sys::time;
 use crate::sys::stat::{self, Stat};
-use crate::sys::system::{is_mac, is_windows};
+use crate::sys::system::{is_mac, is_windows, process_id};
 use crate::value::{LookUp, Str, Value};
 
 impl ExifTool {
@@ -466,7 +466,7 @@ impl ExifTool {
         if !file.eq_ignore_ascii_case(file2) {
             return false; // (only looking for differences in case)
         }
-        let suffix = format!("_ExifTool_tmp_{}", std::process::id());
+        let suffix = format!("_ExifTool_tmp_{}", process_id());
         let tmp = |f: &Str| Str::from([&f[..], suffix.as_bytes()].concat());
         let (tmp1, tmp2) = (tmp(file), tmp(file2));
         if self.open(&tmp1, Mode::Write).is_err() {
@@ -479,7 +479,7 @@ impl ExifTool {
 }
 
 /// `link($file, $new)`: this follows symbolic links or not, depending on the system.
-#[cfg(unix)]
+#[cfg(not(windows))]
 fn hard_link(file: &Str, new: &Str) -> bool {
     let name = |s: &Str| std::ffi::CString::new(s.to_vec());
     let (Ok(file), Ok(new)) = (name(file), name(new)) else { return false };
@@ -494,9 +494,11 @@ fn hard_link(file: &Str, new: &Str) -> bool {
 }
 
 /// `symlink($file, $new)`. The error is a warning.
-#[cfg(unix)]
+#[cfg(not(windows))]
 fn sym_link(file: &Str, new: &Str) -> Result<(), Str> {
     use crate::engine::files::{path, real_path};
+    #[cfg(target_os = "wasi")]
+    use crate::engine::files::path_bytes;
     // path to linked file must be relative to the directory of the link, but this one is
     // relative to the current directory, so convert it to an absolute path
     // if using a relative directory and the link isn't in the current directory
@@ -505,8 +507,15 @@ fn sym_link(file: &Str, new: &Str) -> Result<(), Str> {
         let full = real_path(file).ok_or("Error in Cwd::abs_path when creating symlink")?;
         target = path(&full);
     }
-    std::os::unix::fs::symlink(target, path(new))
-        .map_err(|_| [b"Error creating symbolic link '", &new[..], b"'"].concat().into())
+    #[cfg(unix)]
+    let done = std::os::unix::fs::symlink(target, path(new)).is_ok();
+    #[cfg(target_os = "wasi")]
+    let done = {
+        let name = |p: &std::path::Path| std::ffi::CString::new(&path_bytes(p)[..]).unwrap_or_default();
+        // SAFETY: both names are valid C strings
+        unsafe { libc::symlink(name(&target).as_ptr(), name(&path(new)).as_ptr()) == 0 }
+    };
+    if done { Ok(()) } else { Err([b"Error creating symbolic link '", &new[..], b"'"].concat().into()) }
 }
 
 #[cfg(windows)]

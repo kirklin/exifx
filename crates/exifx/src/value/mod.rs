@@ -30,6 +30,7 @@ pub use crate::{cat, list, pack, re, sprintf};
 pub use functions::*;
 pub use list::{Argument, Values};
 pub use lookup::{Key, LookUp};
+pub use num::ToSize;
 pub use ops::{num_eq, num_ge, num_gt, num_le, num_lt, num_ne, text_eq, text_ge, text_gt, text_le, text_lt, text_ne};
 pub use ops::{pow, Operand};
 pub use pattern::{Groups, Re, Replacement};

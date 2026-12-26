@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Matroska.pm`: Matroska and WebM files (MKV, MKA, MKS, WEBM).
 
+use crate::value::ToSize;
 use crate::{rx, strf};
 use crate::engine::ExifTool;
 use crate::engine::binary::{get_double, get_float, set_byte_order};
@@ -403,7 +404,7 @@ impl Reader<'_> {
             self.read_more((missing.to_int() / 65536 + 1) * 65536);
         }
         let size = size.to_int();
-        let next = self.pos + size as usize;
+        let next = self.pos + size.to_size();
         if next > self.buff.len() {
             return None;
         }

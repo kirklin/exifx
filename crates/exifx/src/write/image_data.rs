@@ -4,6 +4,7 @@
 
 use super::fixup::FixupRef;
 use super::writer::{copy_block, CopyError};
+use crate::value::ToSize;
 use crate::engine::ExifTool;
 use crate::engine::out::OutFile;
 use std::cell::{Cell, RefCell};
@@ -91,7 +92,7 @@ impl ExifTool {
             // (null bytes are added even if there was an error)
             let is_readable = !b.is_unreadable || b.size <= 0;
             let copied = if is_readable { copy_block(&raf, out, b.size) } else { Err(CopyError::Read) };
-            if b.pad > 0 && !out.write(vec![0; b.pad as usize]) {
+            if b.pad > 0 && !out.write(vec![0; b.pad.to_size()]) {
                 return Some("writ");
             }
             match copied {

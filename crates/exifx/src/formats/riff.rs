@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `RIFF.pm`: AVI, WAV and WebP files, and some other files made of RIFF chunks.
 
+use crate::value::ToSize;
 use crate::{rx, strf, tables};
 use crate::engine::ExifTool;
 use crate::engine::binary::{get32s, get32u, get64u_sv, get8u, le32, set_byte_order};
@@ -336,7 +337,7 @@ pub fn process_lucas(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 
             let acc = [8, 12, 16].map(|i| Value::Num(get32s(&data, pos + i) as f64 / 256.0));
             et.handle_tag(table, "Accelerometer", Value::join(" ", &acc));
         }
-        from = (pos + rec_len) as usize;
+        from = (pos + rec_len).to_size();
         true
     });
     1

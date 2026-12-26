@@ -8,10 +8,10 @@ use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
 /// Kinds of files in the mode (`S_IFMT`).
-const KIND: u32 = 0o170_000;
+pub(super) const KIND: u32 = 0o170_000;
 const FIFO: u32 = 0o10_000;
 const CHAR_DEVICE: u32 = 0o20_000;
-const DIRECTORY: u32 = 0o40_000;
+pub(super) const DIRECTORY: u32 = 0o40_000;
 const BLOCK_DEVICE: u32 = 0o60_000;
 const REGULAR: u32 = 0o100_000;
 const LINK: u32 = 0o120_000;
@@ -144,8 +144,8 @@ impl Stat {
 }
 
 /// Which part of the access rights counts for the user.
-#[cfg_attr(windows, allow(dead_code))]
-enum Rights {
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(super) enum Rights {
     All,
     Owner,
     Group,
@@ -190,7 +190,7 @@ pub fn enter(dir: &File) -> io::Result<()> {
         let done = unsafe { libc::fchdir(std::os::fd::AsRawFd::as_raw_fd(dir)) };
         if done == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
     }
-    #[cfg(windows)]
+    #[cfg(not(unix))]
     {
         let _ = dir;
         Err(io::ErrorKind::Unsupported.into())
@@ -217,6 +217,9 @@ pub fn file_times(atime: Option<f64>, mtime: Option<f64>, ctime: Option<f64>) ->
     let _ = ctime;
     times
 }
+
+#[cfg(target_os = "wasi")]
+use super::wasi::stat as sys;
 
 #[cfg(unix)]
 mod sys {

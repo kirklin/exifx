@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Rawzor.pm`: images compressed by Rawzor (RWZ).
 
+use crate::value::ToSize;
 use crate::codec::bunzip2::bunzip2;
 use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, get64u, get64u_sv, set_order, Order};
@@ -104,7 +105,7 @@ fn read_metadata(raf: &Raf, header: &[u8], orig_size: u64) -> Result<Str, &'stat
         && size + (pos1 - end0) + (pos2 - end1) == orig_size;
     let data = raf.read_exact(get32u(header, 40)).filter(|_| is_valid).ok_or("Error reading image metadata")?;
     // uncompress the metadata
-    let meta = bunzip2(&data, meta_size as usize).filter(|m| m.len() as i64 == meta_size).ok_or(DAMAGED)?;
+    let meta = bunzip2(&data, meta_size.to_size()).filter(|m| m.len() as i64 == meta_size).ok_or(DAMAGED)?;
     let mut out: Vec<u8> = Vec::with_capacity(orig_size as usize);
     let part = |from: i128, len: i128| substr(&meta, from as i64, len as i64);
     out.extend_from_slice(part(0, end0));

@@ -12,6 +12,7 @@
 //! all boxes in front of the image are known.
 
 use super::jpeg2000::{box_header, brotli_compress, brotli_uncompress, process_jp2, Content};
+use crate::value::ToSize;
 use crate::engine::ExifTool;
 use crate::engine::binary::{be32, set_order, Order};
 use crate::engine::dirinfo::DirInfo;
@@ -1165,7 +1166,7 @@ fn attach_codestream(raf: &Raf, out: &OutFile) -> bool {
         return false;
     }
     set_order(Order::Big);
-    if !out.write(box_header(size as usize, b"jxlc")) {
+    if !out.write(box_header(size.to_size(), b"jxlc")) {
         return false;
     }
     loop {

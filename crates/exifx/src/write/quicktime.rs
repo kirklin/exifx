@@ -18,6 +18,7 @@ pub mod items;
 pub mod keys;
 pub mod media;
 pub mod values;
+use crate::value::ToSize;
 use crate::rx;
 use crate::engine::{ExifTool, FxIndexMap};
 use crate::engine::binary::{be16, be32, get16u, get32u, read_value, set_byte_order};
@@ -1591,7 +1592,7 @@ fn media_data_flag(data: &[u8], refs: &[DataRef]) -> Result<i64, String> {
         if pos + 16 > len || pos + size > len {
             return Err("Truncated sample table".into());
         }
-        let index = get16u(data, pos + 14) as usize;
+        let index = get16u(data, pos + 14).to_size();
         flag |= match index.checked_sub(1).map(|i| refs.get(i)) {
             None => 0x01, // in this file if data reference index is 0 (if like iloc)
             Some(Some(dref)) if dref.is_this_file() => 0x01,
@@ -1731,7 +1732,7 @@ impl Text {
 
     /// Add the header back to a new text.
     fn format(&self, et: &mut ExifTool, info: &TagRef, header_len: i64, new: &Str) -> Vec<u8> {
-        let extra = (header_len - 6).max(0) as usize;
+        let extra = (header_len - 6).max(0).to_size();
         let mut new = new.to_vec();
         pad_text(&mut new, extra);
         if !info.flag("NoDecode") {

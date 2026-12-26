@@ -2,6 +2,7 @@
 //! Port of `EXE.pm`: executable files and libraries of Windows (PE, NE), DOS (MZ), macOS
 //! (Mach-O, PEF) and Unix (ELF), static libraries, scripts, and compiled help files (CHM).
 
+use crate::value::ToSize;
 use crate::{rx, tables};
 use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32s, get32u, le16, le32, set_order, Order};
@@ -31,7 +32,7 @@ fn read_unicode_str(et: &mut ExifTool, data: &Str, mut pos: i64, end: i64, curre
     let mut len = 0;
     while pos + 2 <= end {
         pos += 2;
-        if le16(data, pos as usize - 2) == 0 {
+        if le16(data, pos.to_size() - 2) == 0 {
             break;
         }
         len += 2;

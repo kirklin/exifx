@@ -1077,7 +1077,7 @@ impl<'a> Packer<'a> {
                 self.chars = false;
             } else {
                 if sym.size() > 0 {
-                    len = len.min(1 << 40);
+                    len = len.min(usize::try_from(1_u64 << 40).unwrap_or(usize::MAX >> 4));
                 }
                 self.item(t, &sym, len, count_arg)?;
             }

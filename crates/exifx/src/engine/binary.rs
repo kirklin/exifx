@@ -6,6 +6,7 @@
 //! done. Integers are returned as `i64` so they can be used in calculations
 //! without casts. Reading past the end of the data gives 0.
 
+use crate::value::ToSize;
 use crate::value::{Str, Value};
 use crate::value::num::{self, fmt_g, warn_undef, warn_undef_var};
 use crate::value::string::clip;
@@ -772,7 +773,7 @@ fn items<'a>(
         Some(format) => Items::Numbers(Numbers {
             data: d,
             pos: offset.at(),
-            len: len as usize,
+            len: len.to_size(),
             left: count.max(1.0).ceil() as usize, // (one is read even if count is negative)
             format,
             fractions: false,

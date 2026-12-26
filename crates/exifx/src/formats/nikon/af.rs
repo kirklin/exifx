@@ -4,6 +4,7 @@
 //! The camera saves which points are active as one bit for each of them. ExifTool shows these bytes as hexadecimal numbers
 //! with spaces, and the points either with a name from a list, or with a letter for the row and the number of the column.
 
+use crate::value::ToSize;
 use crate::unicode::utf8::push_char;
 use crate::value::*;
 
@@ -87,7 +88,7 @@ pub fn print_af_points_grid(val: &Value, columns: i64) -> Value {
 pub fn print_af_points_grid_inv(val: &Value, columns: i64, size: i64) -> Value {
     // (the number is large if there are many digits, and "A0" has a negative one)
     let numbers = names_in(val).into_iter().map(|name| af_point_number(&name, columns)).filter(Value::is_defined);
-    hex_with_bits(size.max(0) as usize, numbers.map(|n| n.to_int()).filter(|n| *n >= 0))
+    hex_with_bits(size.max(0).to_size(), numbers.map(|n| n.to_int()).filter(|n| *n >= 0))
 }
 
 /// The position of a point relative to the center: "2L of Center".

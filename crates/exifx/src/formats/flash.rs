@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Flash.pm`: Shockwave Flash (SWF) and Flash Video files (FLV).
 
+use crate::value::ToSize;
 use crate::{rx, tables};
 use crate::codec::zlib::{Inflate, Status, Wrap};
 use crate::engine::ExifTool;
@@ -96,7 +97,7 @@ impl Amf<'_> {
         let start = self.pos;
         let len = self.take(size)?;
         let len = if size == 2 { get16u(&len, 0) } else { get32u(&len, 0) };
-        let val = self.take(len as usize);
+        let val = self.take(len.to_size());
         if val.is_none() {
             self.pos = start;
         }

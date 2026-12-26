@@ -1,4 +1,5 @@
 
+use crate::value::ToSize;
 use crate::tables;
 use crate::engine::ExifTool;
 use crate::engine::binary::{get16s, get16u, get32s, get32u, get64u, get8u, set32, set_order, Order};
@@ -159,7 +160,7 @@ fn read_layers_and_mask(et: &mut ExifTool, raf: &Raf, table: Table, psb: bool) -
         return Some(());
     }
     let end = raf.tell() - word - 2 + total;
-    let mut data = data.slice(word as usize..);
+    let mut data = data.slice(word.to_size()..);
     let len = get_size(&data, psb); // length of layer info section
     let num = get16s(&data, word);
     // remember where the global layer mask (then global tagged blocks) begins

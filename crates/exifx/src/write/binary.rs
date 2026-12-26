@@ -3,6 +3,7 @@
 
 use super::state::{HiddenData, LOAD_PREVIEW, PreviewInfo};
 use super::values::write_rounded_value;
+use crate::value::ToSize;
 use crate::engine::ExifTool;
 use crate::engine::binary::{format_size, read_value_count};
 use crate::engine::binary_data::split_count;
@@ -334,7 +335,7 @@ impl ExifTool {
             };
             let Some(table) = sub.table() else { continue };
             if let Some(data) = self.write_directory(&mut dir, table).filter(|d| !d.is_empty()) {
-                new.replace(start, len.unwrap_or(0).max(0) as usize, &data);
+                new.replace(start, len.unwrap_or(0).max(0).to_size(), &data);
             }
         }
     }

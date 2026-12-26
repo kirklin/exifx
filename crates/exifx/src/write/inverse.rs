@@ -2,6 +2,7 @@
 //! Inverse conversions: from a value as people write it to the raw value that is stored.
 
 use super::values::reverse_lookup_translated;
+use crate::value::ToSize;
 use crate::{rx, strcat};
 use crate::engine::{globals, ExifTool};
 use crate::engine::convert::is_int;
@@ -356,7 +357,7 @@ pub fn encode_bits(
         let bit = bit.to_int();
         // (negative numbers count the words from the end, but only multiples of the width set a bit)
         let word = bit / width + if bit <= -width { words.len() as i64 } else { 0 };
-        if let (Some(word), Ok(shift)) = (words.get_mut(word as usize), u32::try_from(bit % width)) {
+        if let (Some(word), Ok(shift)) = (words.get_mut(word.to_size()), u32::try_from(bit % width)) {
             *word |= 1u64.checked_shl(shift).unwrap_or(0);
         }
     }

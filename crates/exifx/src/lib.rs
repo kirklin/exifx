@@ -273,8 +273,8 @@
 #[doc = include_str!("../../../README.md")]
 struct Readme;
 
-#[cfg(not(any(unix, windows)))]
-compile_error!("exifx needs a system like Unix, or Windows");
+#[cfg(not(any(unix, windows, target_os = "wasi")))]
+compile_error!("exifx needs a system like Unix, or Windows, or WASI for WebAssembly (wasm32-wasip1)");
 
 pub mod build_geolocation;
 pub mod cli;

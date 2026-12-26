@@ -7,6 +7,7 @@
 //!
 //! Reference: <https://github.com/MediaArea/MediaInfoLib>
 
+use crate::value::ToSize;
 use crate::codec::zlib::{self, Inflate, Status, Wrap};
 use crate::engine::ExifTool;
 use crate::engine::dirinfo::{DirInfo, Parms};
@@ -273,7 +274,7 @@ pub fn process_mini(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     // process the metadata chunks (icc, exif and xmp)
     for id in METADATA {
         let Some(tag) = table.info(id) else { continue };
-        let i = tag.int("Index") as usize; // get chunk number in 'mini' box
+        let i = tag.int("Index").to_size(); // get chunk number in 'mini' box
         let (Some(&start), Some(&size)) = (offsets.get(i), sizes.get(i)) else { continue };
         if size == 0 || start + size > data.len() as i64 {
             continue;
@@ -401,7 +402,7 @@ impl Writer {
     fn edit_chunk(&mut self, et: &mut ExifTool, table: Table, id: &'static str) {
         let Some(tag) = table.info(id) else { return };
         let Some(sub_dir) = tag.sub_dir() else { return };
-        let i = tag.int("Index") as usize; // chunk number
+        let i = tag.int("Index").to_size(); // chunk number
         let name = tag.name();
         let compressible = tag.flag("Compressible");
         let edit_dir = et.w.edits_dir(&name);

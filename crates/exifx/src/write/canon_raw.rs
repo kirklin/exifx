@@ -5,6 +5,7 @@
 use super::fixup::{Fixup, FixupRef};
 use super::values::{check_value, write_value};
 use super::writer::TagsById;
+use crate::value::ToSize;
 use crate::tables;
 use crate::engine::ExifTool;
 use crate::engine::binary::{byte_order, put32, read_value, set16, set32, set_order};
@@ -540,7 +541,7 @@ fn fit_value(mut value: Str, size: &mut i64, can_resize: bool) -> Str {
             *size += diff; // allow size to change
         } else if diff > 0 {
             // (ExifTool makes it even longer)
-            value = [&value[..], &vec![0; diff as usize]].concat().into();
+            value = [&value[..], &vec![0; diff.to_size()]].concat().into();
         } else {
             value = value.substr(0, *size);
         }

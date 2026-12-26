@@ -71,7 +71,7 @@ fn system(args: &[Str]) -> i64 {
         Ok(status) => {
             #[cfg(unix)]
             let code = std::os::unix::process::ExitStatusExt::into_raw(status);
-            #[cfg(windows)]
+            #[cfg(not(unix))]
             let code = status.code().unwrap_or(-1) << 8;
             code.into()
         }

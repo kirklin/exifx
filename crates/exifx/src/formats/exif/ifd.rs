@@ -8,6 +8,7 @@
 //! where a value really is, and about what to do if it isn't there.
 
 use super::{format_bytes, format_name, format_number, is_int_format, next_offset_name, tag_name, BINARY_DATA_LIMIT};
+use crate::value::ToSize;
 use crate::rx;
 use crate::engine::ExifTool;
 use crate::engine::binary::{byte_order, get16u, get32u, read_value, read_value_rat, set_order, Order};
@@ -1345,7 +1346,7 @@ impl Ifd {
             let over = list.len() as i64 - max;
             if over > 0 {
                 et.warn(format!("Ignoring {over} {name} directories"));
-                list.truncate(max as usize);
+                list.truncate(max.to_size());
             }
             others = list.into_iter();
             e.val = others.next().into();

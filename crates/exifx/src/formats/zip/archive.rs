@@ -5,6 +5,7 @@
 //! the same for damaged files, because they decide between two ways of reading a file. This
 //! includes some odd behaviour, like values of a member that change when it is extracted.
 
+use crate::value::ToSize;
 use crate::codec::zlib::{crc32, Inflate, Status, Wrap};
 use crate::engine::binary::{le16, le32};
 use crate::engine::raf::Raf;
@@ -97,7 +98,7 @@ impl Handle {
             return data;
         }
         let mut data = data.into_vec();
-        data.resize((got + zeros) as usize, 0);
+        data.resize((got + zeros).to_size(), 0);
         self.raf.seek(start + got + zeros, 0);
         data.into()
     }
@@ -450,7 +451,7 @@ impl Member {
         let get = if zip64 { le64 } else { le32u };
         self.crc32 = crc32;
         self.compressed_size = get(&sizes, 0);
-        self.uncompressed_size = get(&sizes, width as usize);
+        self.uncompressed_size = get(&sizes, width.to_size());
         Ok(())
     }
 

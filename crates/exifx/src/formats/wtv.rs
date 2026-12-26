@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `WTV.pm`: Windows recorded TV shows.
 
+use crate::value::ToSize;
 use crate::rx;
 use crate::engine::ExifTool;
 use crate::engine::binary::{get32s, get32u, read_value, set_byte_order};
@@ -49,7 +50,7 @@ pub fn process_metadata(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i
     et.verbose_dir("WTV Metadata", None, Some(data.len() as i64));
     while pos + 0x18 < data.len() && data[pos..].starts_with(&METADATA_GUID) {
         let format = get32u(&data, pos + 0x10);
-        let len = get32u(&data, pos + 0x14) as usize;
+        let len = get32u(&data, pos + 0x14).to_size();
         pos += 0x18;
         let start = pos;
         let name_len = data[start..].as_chunks::<2>().0.iter().position(|ch| ch == b"\0\0");
@@ -112,10 +113,10 @@ pub fn process_wtv(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
             }
             break;
         }
-        let len = get32u(&buff, pos + 0x10) as usize;
+        let len = get32u(&buff, pos + 0x10).to_size();
         let Some(entry) = buff.get(pos..pos + len).map(Str::from) else { break };
         pos += len;
-        let ptr = 0x28 + get32u(&entry, 0x20) as usize * 2;
+        let ptr = 0x28 + get32u(&entry, 0x20).to_size() * 2;
         if ptr + 8 > len {
             et.warn("WTV directory error");
             break;

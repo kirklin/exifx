@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `SigmaRaw.pm`: Sigma and Foveon raw (X3F) files.
 
+use crate::value::ToSize;
 use crate::{rx, strcat};
 use crate::engine::ExifTool;
 use crate::engine::binary::{le16, le32, set_byte_order, Order};
@@ -22,7 +23,7 @@ const EXIF_JPEG: &[u8] = b"\xff\xd8\xff\xe1";
 
 /// Extract a null-terminated unicode string from a list of UTF-16 characters.
 fn extract_unicode_string(et: &mut ExifTool, chars: &[u8], pos: i64) -> Str {
-    let chars = chars.get(pos as usize * 2..).unwrap_or_default();
+    let chars = chars.get(pos.to_size() * 2..).unwrap_or_default();
     let text: Vec<u8> = chars.as_chunks::<2>().0.iter().take_while(|c| **c != [0, 0]).flatten().copied().collect();
     et.decode_order(&text.into(), "UTF16", Order::Little)
 }

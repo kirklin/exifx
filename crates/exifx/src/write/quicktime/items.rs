@@ -4,6 +4,7 @@
 use super::{BoxPos, Boxes};
 use super::media::{ChunkOffset, Edit};
 use super::values::set_var_int;
+use crate::value::ToSize;
 use crate::strf;
 use crate::codec::zlib::{self, Wrap};
 use crate::engine::ExifTool;
@@ -67,7 +68,7 @@ pub fn handle_iloc(et: &mut ExifTool, data: &[u8], out_len: i64, offsets: &mut V
         need(pos + 2)?;
         let dref_idx = get16u(data, pos);
         if dref_idx != 0 {
-            let dref = et.qt.writing.data_refs.as_ref().and_then(|refs| refs.get(dref_idx as usize - 1));
+            let dref = et.qt.writing.data_refs.as_ref().and_then(|refs| refs.get(dref_idx.to_size() - 1));
             let Some(dref) = dref else {
                 et.error(format!("No data reference for iloc entry {i}"));
                 return None;
@@ -126,7 +127,7 @@ fn group_ids(data: &[u8], group_box: Option<&BoxPos>) -> Option<HashSet<i64>> {
             return None;
         }
         let mut len = get32u(data, pos);
-        let kind = &data[pos as usize + 4..pos as usize + 8];
+        let kind = &data[pos.to_size() + 4..pos.to_size() + 8];
         let mut hdr = 8;
         if len == 1 {
             // extended size?
@@ -662,7 +663,7 @@ impl NewItems {
                 }
             }
             // add new entries to this box (or add pitm after hdlr)
-            let end = ((pos + place.len).max(0) as usize).min(out.len());
+            let end = ((pos + place.len).max(0).to_size()).min(out.len());
             out.splice(end..end, new.iter().copied());
             place.len += new.len() as i64;
             added += new.len() as i64; // positions are shifted by length of new entries

@@ -4,6 +4,7 @@
 //! The code is based on ZPCodec and BSByteStream of DjVuLibre 3.5.21, which are covered
 //! by the GNU General Public License.
 
+use crate::value::ToSize;
 use crate::tables;
 use crate::value::Str;
 
@@ -253,7 +254,7 @@ pub fn decode(data: &[u8]) -> Option<Str> {
     if size > MAXBLOCK * 1024 {
         return None;
     }
-    let size = size as usize;
+    let size = size.to_size();
     let (dat, marker) = decode_block(&mut z, size)?;
     Some(undo_sort(&dat, marker)?.into())
 }

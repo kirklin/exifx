@@ -1,6 +1,7 @@
 
 
 use super::{files, stdio};
+use crate::value::ToSize;
 use crate::sys::stat::Stat;
 use crate::value::{num, Str, Value};
 use std::cell::RefCell;
@@ -111,7 +112,7 @@ impl Raf {
             return Str::EMPTY;
         }
         let mut s = self.0.borrow_mut();
-        let d = s.fetch(n as usize);
+        let d = s.fetch(n.to_size());
         s.pos += d.len() as i64;
         d
     }
@@ -251,7 +252,7 @@ impl Raf {
         let mut s = self.0.borrow_mut();
         let pos = std::mem::replace(&mut s.pos, 0);
         let n = s.size().unwrap_or(0);
-        let d = s.fetch(n as usize);
+        let d = s.fetch(n.to_size());
         s.pos = pos;
         d
     }
@@ -363,8 +364,8 @@ impl Inner {
             }
             Source::File(f) => {
                 let off = pos - self.win_pos;
-                if off >= 0 && off as usize + n <= self.win.len() {
-                    return self.win.slice(off as usize..off as usize + n);
+                if off >= 0 && off.to_size().saturating_add(n) <= self.win.len() {
+                    return self.win.slice(off.to_size()..off.to_size() + n);
                 }
                 let want = n.max(WINDOW);
                 match read_at(f, pos, want) {
@@ -428,7 +429,7 @@ impl Inner {
             let have = self.pipe_buf.len() as i64;
             if off <= have {
                 let cut = off - off % CHUNK as i64;
-                self.pipe_buf.drain(..cut as usize);
+                self.pipe_buf.drain(..cut.to_size());
                 self.win_pos += cut;
                 return;
             }

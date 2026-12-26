@@ -6,3 +6,5 @@ pub mod stat;
 pub mod strptime;
 pub mod system;
 pub mod time;
+#[cfg(target_os = "wasi")]
+pub(crate) mod wasi;

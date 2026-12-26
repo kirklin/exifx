@@ -2,6 +2,7 @@
 //! Port of `ID3.pm`: ID3 and Lyrics3 information, and MP3 files.
 
 use super::{ape, flac, mpc, mpeg, ogg};
+use crate::value::ToSize;
 use crate::{rx, strf, tables};
 use crate::codec::zlib::{self, Wrap};
 use crate::engine::ExifTool;
@@ -801,7 +802,7 @@ fn read_id3v2(et: &mut ExifTool, raf: &Raf, data_pos: i64) -> Option<Block> {
             et.warn("Truncated ID3 extended header");
             return None;
         }
-        buff = buff.slice(len as usize..);
+        buff = buff.slice(len.to_size()..);
         pos += len;
     }
     if flags & 0x10 != 0 {
@@ -878,12 +879,12 @@ fn process_lyrics3(et: &mut ExifTool, mut data: Str, start: i64, len: i64, v1: b
     let mut pos = start + 11;
     // (the search for fields starts at this position, but Perl forgets it in verbose mode
     // if the data is changed)
-    let mut search_pos = pos as usize;
+    let mut search_pos = pos.to_size();
     if et.options.verbose.truthy() {
         et.vprint(0, "Lyrics3:\n");
         et.verbose_dir("Lyrics3", None, Some(len));
         if start > 0 {
-            data = data.slice(start as usize..);
+            data = data.slice(start.to_size()..);
             pos = 11;
             search_pos = 0;
         }
@@ -912,7 +913,7 @@ fn process_lyrics3(et: &mut ExifTool, mut data: Str, start: i64, len: i64, v1: b
         let val = et.decode(&data.substr(pos, size), "Latin");
         et.handle_tag(table, &tag, val);
         pos += size;
-        search_pos = pos as usize;
+        search_pos = pos.to_size();
     }
     if pos != data.len() as i64 - 15 {
         et.warn("Malformed Lyrics3 v2.00 block");

@@ -14,6 +14,7 @@
 
 use super::import::read_json;
 use super::quicktime_stream::convert_lat_lon;
+use crate::value::ToSize;
 use crate::{rx, strf};
 use crate::engine::ExifTool;
 use crate::engine::binary::le32;
@@ -349,7 +350,7 @@ pub fn process_gku(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     if data.len() < 4 || data.substr(pos, 13) != "LIGOGPSINFO {" {
         return 0;
     }
-    process_ligo_json(et, &data, pos as usize, table)
+    process_ligo_json(et, &data, pos.to_size(), table)
 }
 
 /// Process LIGOGPSINFO data (non-JSON format). The directory data should start with the string

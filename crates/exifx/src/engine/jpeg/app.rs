@@ -2,6 +2,7 @@
 //! Metadata in the segments of JPEG files.
 
 use super::*;
+use crate::value::ToSize;
 use crate::engine::binary::{get32u, get64u, put32, put_bytes, set_order};
 use crate::engine::convert::is_int;
 use crate::engine::modules::require;
@@ -313,7 +314,7 @@ impl Reader {
         let mut pos = app.pos;
         if let Some(all) = &mut self.combined {
             self.skip.push(Value::list(vec![(pos - 4).into(), (pos + hdr_len).into()]));
-            all.extend_from_slice(&data.slice(hdr_len as usize..));
+            all.extend_from_slice(&data.slice(hdr_len.to_size()..));
             pos = self.first_pos;
         }
         // peek ahead to see if the next segment is extended EXIF

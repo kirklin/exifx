@@ -7,6 +7,7 @@
 
 use super::json::process_json;
 use super::xmp::{self, Attrs};
+use crate::value::ToSize;
 use crate::{groups, taginfo};
 use crate::codec::zlib::raw_inflate;
 use crate::engine::{addr, ExifTool};
@@ -410,7 +411,7 @@ fn read_offset_table(raf: Raf, tags: Option<Table>) -> Option<(Objects, i64)> {
     let buff = raf.read_exact(int_size.checked_mul(num_obj)?)?;
     let table: Vec<i64> =
         (0..num_obj).filter_map(|i| read_int(&buff, i * int_size, int_size)).map(|n| n.to_int()).collect();
-    let top = *table.get(top_obj as usize)?;
+    let top = *table.get(top_obj.to_size())?;
     let left = table.len().saturating_mul(100).max(1_000_000);
     Some((Objects { raf, ref_size, table, tags, is_date: false, left, depth: 0, nesting: 0 }, top))
 }
@@ -418,7 +419,7 @@ fn read_offset_table(raf: Raf, tags: Option<Table>) -> Option<(Objects, i64)> {
 /// Extract information from a PLIST file (binary, XML or JSON format). Returns 1 on success, 0
 /// if this wasn't valid PLIST.
 pub fn process_plist(et: &mut ExifTool, dir: &mut DirInfo, tag_table: Table) -> i64 {
-    let start = dir.start().max(0) as usize;
+    let start = dir.start().max(0).to_size();
     if dir.data_pt.as_ref().is_none_or(|d| d.get(start) == Some(&b'<')) {
         // process XML PLIST data using the XMP module
         dir.xmp_opts = Some(xmp::ParseOpts { found_proc: Some(found_tag), ..xmp::ParseOpts::default() });

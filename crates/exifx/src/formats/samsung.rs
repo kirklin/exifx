@@ -2,6 +2,7 @@
 //! Metadata of Samsung cameras and phones.
 
 use super::exif::ifd::process_exif;
+use crate::value::ToSize;
 use crate::rx;
 use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, get8u, put32, set_byte_order};
@@ -171,7 +172,7 @@ pub fn process_samsung_ifd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) ->
         dir.set("NoDumpEntryCount", 1);
     }
     let mut changed = data.to_vec();
-    if let Some(b) = changed.get_mut(pos as usize + 2) {
+    if let Some(b) = changed.get_mut(pos.to_size() + 2) {
         *b = n; // insert bogus 2-byte entry count
     }
     dir.data_pt = Some(changed.into());

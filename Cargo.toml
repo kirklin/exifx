@@ -47,6 +47,14 @@ strip = true
 codegen-units = 4
 overflow-checks = false
 
+# For WebAssembly, where the program has to be downloaded first. There is nothing that could catch a panic.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
 # Light optimisation keeps the tests fast while staying quick to build.
 [profile.dev]
 opt-level = 1

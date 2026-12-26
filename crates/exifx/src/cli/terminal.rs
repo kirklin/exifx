@@ -57,7 +57,7 @@ mod mode {
     }
 }
 
-#[cfg(windows)]
+#[cfg(not(unix))]
 mod mode {
     pub struct SingleKeys;
 

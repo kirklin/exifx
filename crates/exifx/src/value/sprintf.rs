@@ -70,7 +70,7 @@ macro_rules! strf {
 }
 
 /// The largest number allowed in a format
-const MAX_NUMBER: usize = (1 << 62) - 1;
+const MAX_NUMBER: usize = usize::MAX >> 2;
 /// Longer fields are an error. (Perl tries to allocate the memory.)
 const MAX_FIELD: usize = i32::MAX as usize;
 

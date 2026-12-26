@@ -8,6 +8,7 @@
 //! before any text in an alternate language set, and these sets must come after the language
 //! definitions.
 
+use crate::value::ToSize;
 use crate::{rx, strf, tables};
 use crate::engine::ExifTool;
 use crate::engine::binary::{be16, be32, get16u, get32u, get64u_sv, get8u, set_byte_order};
@@ -392,7 +393,7 @@ fn save_object(et: &mut ExifTool, set: LocalSet) {
     let name = et.dir_name.clone().unwrap_or_default();
     let state = et.state::<State>();
     // (this is used to remove duplicates later)
-    if let Some(uid) = state.local_sets.get_mut(set.number as usize) {
+    if let Some(uid) = state.local_sets.get_mut(set.number.to_size()) {
         *uid = Some(instance.clone());
     }
     // save instance UID's of Preface's
@@ -553,7 +554,7 @@ pub fn process_mxf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let mut walker = Walker { state: &mut state, path, name_count: NameCount::new(), in_source: false };
     prefaces.iter().for_each(|uid| walker.set_groups(uid));
     for extra in et.tag_extra.values_mut() {
-        let set = extra.get(LOCAL_SET).defined().and_then(|n| state.local_sets.get(n.to_int() as usize));
+        let set = extra.get(LOCAL_SET).defined().and_then(|n| state.local_sets.get(n.to_int().to_size()));
         if let Some(object) = set.and_then(|uid| state.objects.get(uid.as_ref()?)) {
             extra.g1 = object.g1.clone().or(extra.g1.take());
             extra.g5 = object.g5.clone().or(extra.g5.take());
@@ -582,7 +583,7 @@ fn remove_duplicates(et: &mut ExifTool, main: Table, state: &State) {
         let Some(extra) = et.tag_extra.get_mut(&key) else { continue };
         let Some(i) = extra.other.iter().position(|(k, _)| *k == LOCAL_SET) else { continue };
         let set = extra.other.remove(i).1.to_int(); // (no longer needed)
-        let Some(Some(uid)) = state.local_sets.get(set as usize) else { continue };
+        let Some(Some(uid)) = state.local_sets.get(set.to_size()) else { continue };
         // get tag name without index number
         let name = key.split(|b| *b == b' ').next().unwrap_or(&key);
         if !seen.insert((Str::from(name), uid)) {

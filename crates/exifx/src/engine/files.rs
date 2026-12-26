@@ -16,6 +16,10 @@ use crate::value::Str;
 use crate::warnings::warn;
 use std::io;
 use std::fs::File;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
+#[cfg(target_os = "wasi")]
+use std::os::wasi::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -38,9 +42,8 @@ pub fn is_pc() -> bool {
 /// NUL character at its end is ignored.
 pub fn path(name: &[u8]) -> PathBuf {
     let name = name.strip_suffix(b"\0").unwrap_or(name);
-    #[cfg(unix)]
+    #[cfg(not(windows))]
     {
-        use std::os::unix::ffi::OsStrExt;
         PathBuf::from(std::ffi::OsStr::from_bytes(name))
     }
     #[cfg(windows)]
@@ -157,9 +160,8 @@ pub fn temporary(name: &str) -> String {
 
 /// Name of a path as a byte string.
 pub fn path_bytes(p: &Path) -> Str {
-    #[cfg(unix)]
+    #[cfg(not(windows))]
     {
-        use std::os::unix::ffi::OsStrExt;
         Str::from(p.as_os_str().as_bytes())
     }
     #[cfg(windows)]
@@ -170,12 +172,15 @@ pub fn path_bytes(p: &Path) -> Str {
 
 /// `Cwd::abs_path($file)`: absolute path of a file without symbolic links. The file itself
 /// doesn't have to exist, unless there is a slash after its name.
-#[cfg(unix)]
+#[cfg(not(windows))]
 pub fn real_path(file: &[u8]) -> Option<Str> {
     let mut full = match file.first() {
         Some(b'/') => Vec::new(),
         _ => path_bytes(&std::env::current_dir().ok()?).into_vec(),
     };
+    if full == b"/" {
+        full.clear(); // (a slash is added before each name)
+    }
     let mut rest = file.to_vec();
     let mut links = 0;
     loop {
@@ -256,7 +261,7 @@ pub fn windows_long_path(name: &[u8]) -> Str {
     }
     // (this follows links if it isn't really Windows)
     let local = if cfg!(windows) { name.clone() } else { forward_slashes(&name) };
-    #[cfg(unix)]
+    #[cfg(not(windows))]
     let full = real_path(&local);
     #[cfg(windows)]
     let full = full_path(&local);
@@ -295,18 +300,24 @@ impl std::fmt::Display for Errno {
 
 /// The error with this number.
 pub fn error_from(number: i32) -> io::Error {
+    #[cfg(target_os = "wasi")]
+    let number = crate::sys::wasi::errors::of_system(number);
     if cfg!(windows) { io::Error::other(Errno(number)) } else { io::Error::from_raw_os_error(number) }
 }
 
 /// Number of an error (`$! + 0`).
 pub fn errno(e: &io::Error) -> i32 {
     match e.raw_os_error() {
+        #[cfg(target_os = "wasi")]
+        Some(n) => crate::sys::wasi::errors::usual(n),
+        #[cfg(not(target_os = "wasi"))]
         Some(n) => if cfg!(windows) { errno_of_windows(n) } else { n },
         None => e.get_ref().and_then(|e| e.downcast_ref()).map_or(EIO, |e: &Errno| e.0),
     }
 }
 
 /// The C library has fewer errors than Windows.
+#[cfg_attr(target_os = "wasi", expect(dead_code))]
 fn errno_of_windows(error: i32) -> i32 {
     match error {
         2 | 3 | 15 | 18 | 53 | 67 | 161 | 206 => 2,                   // ENOENT
@@ -364,7 +375,7 @@ fn windows_error(errno: i32) -> i32 {
 
 /// The text of an error with this number ("No such file or directory").
 pub fn strerror(number: i32) -> String {
-    #[cfg(unix)]
+    #[cfg(not(windows))]
     use libc::strerror;
     #[cfg(windows)]
     unsafe extern "C" {
@@ -377,6 +388,8 @@ pub fn strerror(number: i32) -> String {
         let text = text.strip_suffix(&format!(" (os error {number})")).unwrap_or(&text);
         return if text.starts_with("OS Error") { "Unknown Error" } else { text }.into();
     }
+    #[cfg(target_os = "wasi")]
+    let number = crate::sys::wasi::errors::of_system(number);
     // SAFETY: strerror returns a valid C string for any number
     let text = unsafe { std::ffi::CStr::from_ptr(strerror(number)) }.to_string_lossy();
     // (Perl gets no text for these from macOS, and shows the number)

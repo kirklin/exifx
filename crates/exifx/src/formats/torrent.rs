@@ -2,6 +2,7 @@
 //! Port of `Torrent.pm`: BitTorrent files, which contain a dictionary in the "bencode"
 //! format. Items of lists are extracted as separate tags with an index in their name.
 
+use crate::value::ToSize;
 use crate::rx;
 use crate::engine::ExifTool;
 use crate::engine::charset::is_utf8;
@@ -132,7 +133,7 @@ impl Reader<'_> {
         let size = num::parse_num(len);
         let more = num::sub(&size, &Value::from(self.data.len() - pos));
         let val = if more.to_num() <= 0.0 {
-            let end = pos + size.to_int() as usize;
+            let end = pos + size.to_int().to_size();
             self.pos = Some(end);
             Str::copy_from(self.data.get(pos..end)?)
         } else if more.to_num() > MAX_STRING {

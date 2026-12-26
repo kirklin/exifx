@@ -17,6 +17,7 @@ pub mod word;
 
 pub(crate) use properties::read_variant;
 
+use crate::value::ToSize;
 use crate::tables;
 use crate::engine::ExifTool;
 use crate::engine::binary::{be16, be32, get16u, get32u, get8u, set_order, Order};
@@ -195,7 +196,7 @@ fn add_stream_data(et: &mut ExifTool, data: &Str, dir: &DirInfo, table: Table) {
     let (index, offset) = (be16(data, 7), be32(data, 9));
     let (start, len) = (dir.start(), dir.len());
     let streams = et.kept_state::<Streams>().0.as_mut();
-    let Some(stream) = streams.and_then(|l| l.get_mut(index as usize)) else {
+    let Some(stream) = streams.and_then(|l| l.get_mut(index.to_size())) else {
         let state = et.state::<State>();
         // hack for improperly stored FujiFilm PreviewImage (stored with no contents list)
         let image = substr_from(data, start + 60);
@@ -235,7 +236,7 @@ fn add_stream_data(et: &mut ExifTool, data: &Str, dir: &DirInfo, table: Table) {
         et.vprint(0, format!("  + [FPXR stream {index}, {found} bytes]\n"));
         if found > size {
             et.warn("Extra data in FPXR segment (truncated)");
-            data.truncate(size as usize);
+            data.truncate(size.to_size());
         }
         handle_stream(et, table, &name, tag, data.into());
     }

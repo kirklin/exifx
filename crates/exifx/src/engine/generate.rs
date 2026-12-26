@@ -21,7 +21,7 @@ pub fn new_guid() -> String {
     super::binary::init_order();
     let t = time::localtime(time::now() as i64);
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id() & 0xffff;
+    let pid = crate::sys::system::process_id() & 0xffff;
     let r = random() & 0xffff_ffff_ffff;
     format!(
         "{:04}{:02}{:02}{:02}{:02}{:02}{count:02X}{pid:04X}{r:012X}",

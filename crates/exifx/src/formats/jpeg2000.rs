@@ -9,6 +9,7 @@
 
 use super::jxl;
 use super::xmp::process_xmp;
+use crate::value::ToSize;
 use crate::{rx, tables};
 use crate::codec::brotli::{bro, unbro, MAX_LEN};
 use crate::engine::{ExifTool, FxIndexMap};
@@ -98,7 +99,7 @@ pub fn process_jumd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     et.handle_tag(table, "toggles", flags);
     if flags & 0x02 != 0 {
         // label exists?
-        let rest = data.slice(pos.max(0) as usize..);
+        let rest = data.slice(pos.max(0).to_size()..);
         let Some(len) = rest.iter().position(|&b| b == 0) else {
             et.warn("Missing JUMD label terminator");
             return 0;
@@ -842,7 +843,7 @@ impl Boxes {
         if self.out.is_none() {
             return Ok(());
         }
-        self.write(box_header(cur.len as usize, &cur.id))?;
+        self.write(box_header(cur.len.to_size(), &cur.id))?;
         self.write(substr(&self.data, cur.value, cur.len))
     }
 

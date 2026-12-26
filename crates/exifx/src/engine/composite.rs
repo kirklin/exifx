@@ -8,6 +8,7 @@ use super::{globals, ExifTool};
 use super::info::split_group;
 use super::table::{get_tag_table, Table};
 use super::tag::{TagId, TagRef};
+use crate::value::ToSize;
 use crate::value::{HashRef, Hv, Str, Value};
 use crate::warnings::warn;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -65,7 +66,7 @@ fn split_doc(tag: &[u8]) -> Option<(usize, Str)> {
             if digits == 0 || rest.get(3 + digits) != Some(&b':') {
                 return None;
             }
-            (4 + digits, Value::from(&rest[3..3 + digits]).to_int() as usize)
+            (4 + digits, Value::from(&rest[3..3 + digits]).to_int().to_size())
         };
         Some((doc, [&tag[..i], &rest[len..]].concat().into()))
     })
@@ -172,7 +173,7 @@ impl ExifTool {
         // at least one of the specified desire tags must exist
         let desire = info.desire();
         match sub_doc.as_list() {
-            Some(l) => l.iter().filter_map(|i| item(desire, i.to_int() as usize)).any(exists),
+            Some(l) => l.iter().filter_map(|i| item(desire, i.to_int().to_size())).any(exists),
             None => desire.unwrap_or_default().iter().any(|(_, tag)| exists(tag)),
         }
     }

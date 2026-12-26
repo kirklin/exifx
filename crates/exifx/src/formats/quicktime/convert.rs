@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Conversions of values in the QuickTime tables, language codes and tag IDs.
 
+use crate::value::ToSize;
 use crate::{re, rx, sprintf};
 use crate::engine::ExifTool;
 use crate::engine::binary::{get64u_sv, get8u};
@@ -211,7 +212,7 @@ pub fn convert_chapter_list(val: &Str) -> Value {
             break;
         }
         let dur = num::div(&get64u_sv(val, pos), &Value::Int(10_000_000)).unwrap_or_default();
-        let len = get8u(val, pos + 8) as usize;
+        let len = get8u(val, pos + 8).to_size();
         if pos + 9 + len > size {
             break;
         }

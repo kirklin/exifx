@@ -27,7 +27,8 @@ fn install_hook() {
     INSTALLED.call_once(|| {
         let default = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
-            if !CATCHING.get() {
+            // (it can't be caught if the program ends immediately)
+            if !CATCHING.get() || cfg!(panic = "abort") {
                 return default(info);
             }
             let what = info.payload();

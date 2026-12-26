@@ -17,6 +17,25 @@ use std::collections::VecDeque;
 /// doubles as integers in arithmetic.
 const NV_INT_LIMIT: f64 = 9_007_199_254_740_992.0;
 
+/// Conversion of 64-bit numbers from files to sizes and indices.
+pub trait ToSize {
+    /// The number as a size. If there are only 32 bits for it (in the browser), numbers that are too large
+    /// stay larger than any data, so they aren't taken for another position.
+    fn to_size(self) -> usize;
+}
+
+impl ToSize for i64 {
+    fn to_size(self) -> usize {
+        self.clamp(isize::MIN as i64, isize::MAX as i64) as usize
+    }
+}
+
+impl ToSize for u64 {
+    fn to_size(self) -> usize {
+        usize::try_from(self).unwrap_or(isize::MAX as usize)
+    }
+}
+
 const TWO_63: f64 = 9_223_372_036_854_775_808.0;
 const TWO_64: f64 = 18_446_744_073_709_551_616.0;
 

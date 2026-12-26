@@ -12,6 +12,7 @@ mod value;
 
 pub use rebuild::rebuild_maker_notes;
 
+use crate::value::ToSize;
 use crate::{rx, strcat};
 use crate::engine::ExifTool;
 use crate::engine::binary::{byte_order, get16u, get32u, set16, set32, set_byte_order, Order};
@@ -192,7 +193,7 @@ pub fn validate_image_data(et: &mut ExifTool, info: &OffsetInfo, dir_name: &str,
     let bits: Vec<Value> = if bits.truthy() {
         split_words(&bits.to_str()).into_iter().map(Value::from).collect()
     } else {
-        vec![Value::Int(1); samples.to_int().max(0) as usize]
+        vec![Value::Int(1); samples.to_int().max(0).to_size()]
     };
     let bits = check_bits_per_sample(et, bits, &samples, dir_name);
     let sum = |list: Vec<Value>| list.iter().fold(Value::Int(0), |total, n| num::add(&total, n));

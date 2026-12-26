@@ -3,6 +3,7 @@
 //! refer to it.
 
 use super::Fail;
+use crate::value::ToSize;
 use crate::engine::ExifTool;
 use crate::engine::binary::{get32u, get64u, put32, put64};
 use crate::engine::out::OutFile;
@@ -337,7 +338,7 @@ fn update_ctbo(
             pos += 8;
         }
         // get CTBO entry ID based on 16-byte UUID identifier
-        let id = out.get(pos as usize + 8..pos as usize + 24);
+        let id = out.get(pos.to_size() + 8..pos.to_size() + 24);
         let id = match id {
             Some(b"\xbe\x7a\xcf\xcb\x97\xa9\x42\xe8\x9c\x71\x99\x94\x91\xe3\xaf\xac") => 1, // XMP
             Some(b"\xea\xf4\x2b\x5e\x1c\x98\x4b\x88\xb9\xfb\xb7\xdc\x40\x6e\x4d\x16") => 2, // PreviewImage

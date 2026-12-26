@@ -4,6 +4,7 @@
 //!
 //! ExifTool never finishes reading some damaged files. Here, these are reported as corrupted.
 
+use crate::value::ToSize;
 use crate::strf;
 use crate::codec::lzma::decode_raw;
 use crate::engine::ExifTool;
@@ -97,7 +98,7 @@ impl<'a> Reader<'a> {
     /// Read a boolean value for each item. With `check_all`, there is a byte before which is
     /// set if all of them are true.
     fn booleans(&self, count: i64, check_all: bool) -> Vec<bool> {
-        let count = count.max(0) as usize;
+        let count = count.max(0).to_size();
         if check_all && self.byte() != 0 {
             return vec![true; count];
         }
@@ -388,7 +389,7 @@ fn read_files_info(et: &mut ExifTool, r: &Reader) -> Option<Vec<File>> {
         et.warn("Too many files in archive");
         return None;
     }
-    let mut files = vec![File::default(); count as usize];
+    let mut files = vec![File::default(); count.to_size()];
     loop {
         let property = r.byte();
         if property == 0 {

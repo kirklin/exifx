@@ -3,6 +3,7 @@
 //! different types of records too.
 
 use super::{convert_lat_lon, ee_warn, found_something, join, stream_table, KNOTS_TO_KPH, MPS_TO_KPH};
+use crate::value::ToSize;
 use crate::{rx, strf};
 use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32s, get32u, get64u, get8s, get8u, get_double, le16, le32, set_order, Order};
@@ -570,7 +571,7 @@ fn seconds(data: &[u8], pos: usize) -> Str {
 fn insta360_record(et: &mut ExifTool, id: i64, data: &Str, rec_len: i64) {
     let table = stream_table();
     let len = data.len();
-    let size = rec_len as usize;
+    let size = rec_len.to_size();
     if !len.is_multiple_of(size) && id != 0x700 {
         // (have seen one 0x700 record which was expected format but not multiple of 53 bytes)
         et.warn(format!("Unexpected Insta360 record 0x{id:x} length"));

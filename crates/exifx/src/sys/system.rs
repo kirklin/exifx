@@ -14,6 +14,12 @@ pub fn is_mac() -> bool {
     cfg!(target_os = "macos") && simulated().is_none()
 }
 
+/// The number of this process.
+pub fn process_id() -> u32 {
+    // (WASI has none, and the function of the standard library would panic)
+    if cfg!(target_os = "wasi") { 1 } else { std::process::id() }
+}
+
 /// Tests can check what the program does on another system: a debug build behaves like the one that is named by the
 /// environment variable `EXIFX_SYSTEM`, as far as this is possible.
 fn simulated() -> Option<&'static str> {
@@ -110,8 +116,8 @@ mod sys {
     }
 }
 
-/// Files have no numbers for their users and groups on Windows.
-#[cfg(windows)]
+/// Files have no numbers for their users and groups on Windows and with WASI.
+#[cfg(not(unix))]
 mod sys {
     use crate::value::Str;
 

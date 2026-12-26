@@ -4,6 +4,7 @@
 use super::exif::ifd::process_exif;
 use super::exif::lens::get_lens_info;
 use super::minolta_raw::{process_mrw, write_mrw};
+use crate::value::ToSize;
 use crate::rx;
 use crate::engine::ExifTool;
 use crate::engine::binary::{byte_order, get16u, get32u, get8u, put32, set16, set32, set_byte_order, toggle_byte_order};
@@ -791,7 +792,7 @@ pub fn write_sr2(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<St
         }
     }
     // the SR2SubIFD must be padded to a multiple of 4 bytes for the encryption
-    let start = positions.first().map_or(out.len(), |&p| p as usize);
+    let start = positions.first().map_or(out.len(), |&p| p.to_size());
     let len = (out.len() - start).next_multiple_of(4);
     out.resize(start + len, b' ');
     // save the new SR2SubIFD Length and Key to be used later for encryption
@@ -860,7 +861,7 @@ pub fn write_more_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Opt
         };
         // update this block in the returned MoreInfo data
         if let Some(new) = et.write_directory(&mut d, sub) {
-            let (start, end) = (offset as usize, (offset + size) as usize);
+            let (start, end) = (offset.to_size(), (offset + size).to_size());
             out = [&out[..start.min(out.len())], &new[..], &out[end.min(out.len())..]].concat().into();
         }
     }
@@ -919,7 +920,7 @@ pub fn finish_arw(
         // set offset for the MRW directory data
         put32(start, &mut data, sr2 + 8);
         // also pad MRWDirData data to an even 4 bytes (just to be safe)
-        let mut block = vec![0; (start - total) as usize];
+        let mut block = vec![0; (start - total).to_size()];
         block.extend_from_slice(mrw);
         block.resize(block.len() + mrw.len().next_multiple_of(4) - mrw.len(), 0);
         // fix up A100DataOffset

@@ -15,6 +15,7 @@
 //!
 //! Reference: <https://protobuf.dev/programming-guides/encoding/>
 
+use crate::value::ToSize;
 use crate::{rx, strf};
 use crate::engine::ExifTool;
 use crate::engine::binary::{get32s, get32u, get_double, get_float, read_value, set_order, Order};
@@ -145,7 +146,7 @@ fn process(et: &mut ExifTool, dir: &DirInfo, table: Table, prefix: &str, depth: 
     let unknown = et.unknown() != 0 || et.verbose() != 0;
 
     let mut reader = Reader::new(&data);
-    reader.pos = start.max(0) as usize;
+    reader.pos = start.max(0).to_size();
     et.verbose_dir("Protobuf", None, Some(len));
     if prefix.is_empty() {
         set_order(Order::Little);

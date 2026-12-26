@@ -49,6 +49,7 @@ use messages::print_stderr;
 use state::{App, Command, Step};
 
 /// Stack size of the thread that does all the work. (Structures in files may be nested deeply.)
+#[cfg(not(target_os = "wasi"))]
 const STACK_SIZE: usize = 256 << 20;
 
 /// Run the application with the arguments of the process. Returns the exit status.
@@ -57,6 +58,14 @@ pub fn main() -> i32 {
 }
 
 /// Run the application like a new process with these arguments. Returns the exit status.
+#[cfg(target_os = "wasi")]
+pub fn start(args: Vec<Str>) -> i32 {
+    // (there are no threads)
+    run(args)
+}
+
+/// Run the application like a new process with these arguments. Returns the exit status.
+#[cfg(not(target_os = "wasi"))]
 pub fn start(args: Vec<Str>) -> i32 {
     signals::install();
     // (the values of the arguments can't be sent to another thread)

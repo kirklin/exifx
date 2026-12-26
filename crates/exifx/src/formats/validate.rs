@@ -5,6 +5,7 @@
 //! standard format and count, and are in the right IFD), and after everything has been read
 //! (required tags exist, and others don't).
 
+use crate::value::ToSize;
 use crate::{rx, strcat};
 use crate::engine::{globals, ExifTool};
 use crate::engine::dirs::TagLookup;
@@ -313,7 +314,7 @@ fn is_expected(file_type: &Str, id: i64) -> bool {
 /// Size of an EXIF format by its name.
 fn exif_format_size(format: Option<Str>) -> Option<i64> {
     let number = FORMAT_NUMBER.look_up(format?)?;
-    FORMAT_SIZE.get(number as usize).copied().flatten()
+    FORMAT_SIZE.get(number.to_size()).copied().flatten()
 }
 
 /// Check an entry of an IFD. `lookup` is the definition of the tag, and `last_id` the ID of the tag before it (-1 for the

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `WriteRIFF.pl`: write WebP images.
 
+use crate::value::ToSize;
 use crate::tables;
 use crate::engine::ExifTool;
 use crate::engine::binary::{le16, le32, put32, set32, set_byte_order};
@@ -329,7 +330,7 @@ impl Writer {
                 continue;
             }
             // preserve (incorrect EXIF) header if it existed
-            let header = buff.slice(..start.unwrap_or(0) as usize);
+            let header = buff.slice(..start.unwrap_or(0).to_size());
             let size = (header.len() + data.len()) as i64;
             // add chunk header and padding
             let pad: &[u8] = if size & 1 != 0 { b"\0" } else { b"" };

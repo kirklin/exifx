@@ -4,6 +4,7 @@
 use super::ifd::{split_name, FAIL, IfdWriter, Res};
 use super::offsets::{patch_raw_data_offset, OffsetEntry, Offsets};
 use super::value::{non_empty, DATA_PLACEHOLDER};
+use crate::value::ToSize;
 use crate::rx;
 use crate::engine::binary::{byte_order, get16u, get32u, put32, put_bytes, read_value, set_byte_order, set_order};
 use crate::engine::tag::TagRef;
@@ -280,7 +281,7 @@ impl IfdWriter<'_> {
         data_pos: i64,
     ) -> Res {
         let (old_offsets, old_sizes) = (&image.pair.offsets.old, &image.pair.sizes.old);
-        let old_val = |list: &[Value]| list.get(n as usize).cloned().unwrap_or_default();
+        let old_val = |list: &[Value]| list.get(n.to_size()).cloned().unwrap_or_default();
         let mut end = None;
         if !old_offsets.is_empty() && !old_sizes.is_empty() {
             // calculate end offset of this block
@@ -385,7 +386,7 @@ impl IfdWriter<'_> {
                 }
             }
         }
-        let next = image.pair.offsets.old.get(n as usize + 1).map_or(0, Value::to_int);
+        let next = image.pair.offsets.old.get(n.to_size() + 1).map_or(0, Value::to_int);
         let is_last = n + 1 >= count;
         let end = source.end.filter(|e| *e != 0);
         // pad if necessary (but don't pad contiguous image blocks)
@@ -432,7 +433,7 @@ impl IfdWriter<'_> {
             // data exists after MRW TTW segment
             let ttw_len = *writer.ttw_len.get_or_insert(len + size);
             offset = source.start() + source.data_pos + ttw_len - self.data_len;
-            vec![0; size as usize].into()
+            vec![0; size.to_size()].into()
         } else if let Some(data) = self.read_file(source.file_pos(), size).filter(|_| source.is_readable()) {
             // (data was read OK)
             self.fix_a100_thumbnail(data, &name, source.file_pos(), size)
@@ -509,7 +510,7 @@ impl IfdWriter<'_> {
             // point to offsets in value data if more than one pointer
             let pos = if tiles.count > 1 { get32u(&self.out, tiles.pos) } else { tiles.pos };
             all.extend((0..tiles.count).map(|i| {
-                let old = tiles.old.get(i as usize).map_or(0, Value::to_int);
+                let old = tiles.old.get(i.to_size()).map_or(0, Value::to_int);
                 (pos + 4 * i, offset + old - old_start)
             }));
         }

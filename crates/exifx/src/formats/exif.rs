@@ -8,6 +8,7 @@ pub mod lens;
 #[cfg(test)]
 mod tests;
 
+use crate::value::ToSize;
 use crate::{rx, strf, tables};
 use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get_rational64u};
@@ -447,7 +448,7 @@ pub fn print_sfr(val: &Value) -> Value {
         return val.clone();
     }
     let (n, m) = (get16u(&d, 0), get16u(&d, 2));
-    let names: Vec<&[u8]> = d[4..].splitn(n as usize + 1, |&b| b == 0).collect();
+    let names: Vec<&[u8]> = d[4..].splitn(n.to_size() + 1, |&b| b == 0).collect();
     let pos = d.len() as i64 - 8 * n * m;
     if names.len() as i64 != n + 1 || pos < 4 {
         return val.clone();
@@ -554,7 +555,7 @@ pub fn print_opcode(val: &Value, inverse: bool, names: &Lookup) -> Value {
         }
         let op = word(pos);
         ops.push(names.look_up(op).map_or_else(|| format!("[opcode {op}]").into(), |name| name.to_str()));
-        pos += 16 + word(pos + 12) as usize;
+        pos += 16 + word(pos + 12).to_size();
     }
     ops.join(&b", "[..]).into()
 }

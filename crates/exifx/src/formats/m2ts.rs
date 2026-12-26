@@ -10,6 +10,7 @@ use super::h264::parse_h264_video;
 use super::ligo_gps::process_ligo_gps;
 use super::misb::parse_misb;
 use super::mpeg::{parse_mpeg_audio, parse_mpeg_audio_video};
+use crate::value::ToSize;
 use crate::{outf, rx, tables};
 use crate::engine::ExifTool;
 use crate::engine::binary::{be32, get16u, get32u, get8u, set_byte_order};
@@ -117,7 +118,7 @@ fn parse_metadata(et: &mut ExifTool, data: &Str) -> bool {
 /// Find the first of four packets in a row: returns its position and the length of the
 /// timecode in front of each packet.
 fn find_packets(data: &[u8]) -> Option<(i64, i64)> {
-    let is_sync = |pos: i64, step: i64| (0..4).all(|i| data.get((pos + i * step) as usize) == Some(&0x47));
+    let is_sync = |pos: i64, step: i64| (0..4).all(|i| data.get((pos + i * step).to_size()) == Some(&0x47));
     (0..192).find_map(|pos| {
         if is_sync(pos, 192) {
             // handle the case where all 4 of the first timecodes contained 0x47 in the same location

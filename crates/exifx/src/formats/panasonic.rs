@@ -3,6 +3,7 @@
 
 use super::exif::ifd::process_exif;
 use super::maker_notes::get_value_blocks;
+use crate::value::ToSize;
 use crate::{rx, tables};
 use crate::engine::ExifTool;
 use crate::engine::binary::{byte_order, get16u, get32u, set_byte_order, set_order, toggle_byte_order};
@@ -189,7 +190,7 @@ pub fn process_leica_trailer(et: &mut ExifTool, new_pos: Option<i64>) -> Option<
             p.fixup.set_marker_pointers(&mut result, "PreviewImage", offset, 0);
             result.extend_from_slice(&p.data);
         }
-        return Some([&data.slice(..dir_start as usize)[..], &result].concat().into());
+        return Some([&data.slice(..dir_start.to_size())[..], &result].concat().into());
     } else {
         // extract information
         et.process_directory(&mut dir, table);

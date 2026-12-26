@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Qualcomm.pm`.
 
+use crate::value::ToSize;
 use crate::{rx, strf, tables};
 use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get8u, read_value, set_byte_order};
@@ -37,7 +38,7 @@ fn make_name_and_desc(id: &Str) -> Option<(Str, Str)> {
 pub fn process_dual_camera(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     et.verbose_dir("Qualcomm Dual Camera", None, Some(dir.len()));
-    let mut pos = dir.start().max(0) as usize;
+    let mut pos = dir.start().max(0).to_size();
     let ends = (pos..data.len()).filter(|i| data[*i] == b'\n');
     for end in ends {
         // (after a line without "=", this contains it and the lines that follow)
@@ -67,7 +68,7 @@ pub fn process_qualcomm(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i6
         let number = get8u(&data, pos);
         // (not sure what the counts at the next 2 int16u are for -- both are always 1 in my samples)
         pos += 5; // point to start of value data
-        let (val, format) = match tables::qualcomm::QUALCOMM_FORMAT.get(number as usize) {
+        let (val, format) = match tables::qualcomm::QUALCOMM_FORMAT.get(number.to_size()) {
             Some(format) => (read_value(&data, pos, *format, None, Some(len)), Str::from(*format)),
             None => (Value::bin(data.substr(pos, len)), Str::from(format!("format {number}"))),
         };
