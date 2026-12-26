@@ -3,18 +3,18 @@
 exifx corresponds to ExifTool 13.71 with all optional modules installed. Everything that isn't listed here should have
 the same result.
 
-## The group `exifx`
+## The group `ExifX`
 
-What comes from the program and not from the file is in the group `ExifTool` there, and in the group `exifx` here: the
+What comes from the program and not from the file is in the group `ExifTool` there, and in the group `ExifX` here: the
 version of ExifTool that exifx corresponds to, `Warning`, `Error`, `Validate`, the tags of the Geolocation option, `Now`,
-`NewGUID`, `NewUUID`, `FileSequence` and `ProcessingTime`. The tag `ExifxVersion`, which ExifTool doesn't have, is the
+`NewGUID`, `NewUUID`, `FileSequence` and `ProcessingTime`. The tag `ExifXVersion`, which ExifTool doesn't have, is the
 version of exifx.
 
 - In arguments and expressions, `ExifTool` is another name for this group: `-ExifTool:Warning`, `--ExifTool:all`,
   `$ExifTool:Error`.
-- In the output, the name is always `exifx`. Programs that look for `ExifTool:Warning` in the output of `-G` have to be
-  changed. Without group names, only `ExifxVersion` is new.
-- With the environment variable `EXIFX_LIKE_EXIFTOOL=1`, the group is called `ExifTool`, and `ExifxVersion` doesn't exist.
+- In the output, the name is always `ExifX`. Programs that look for `ExifTool:Warning` in the output of `-G` have to be
+  changed. Without group names, only `ExifXVersion` is new.
+- With the environment variable `EXIFX_LIKE_EXIFTOOL=1`, the group is called `ExifTool`, and `ExifXVersion` doesn't exist.
 
 ## What needs Perl
 

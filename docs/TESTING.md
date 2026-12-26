@@ -2,7 +2,7 @@
 
 `cargo test` runs all tests. They need neither ExifTool nor Perl: the results of ExifTool 13.71 are stored in this
 repository, and those of exifx must be the same, byte by byte. The tests set `EXIFX_LIKE_EXIFTOOL=1`, so that the
-[group `exifx`](DIFFERENCES.md#the-group-exifx) has the name and the tags that it has in ExifTool.
+[group `ExifX`](DIFFERENCES.md#the-group-exifx) has the name and the tags that it has in ExifTool.
 
 | Test | What is compared |
 |---|---|

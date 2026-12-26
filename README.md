@@ -3,7 +3,7 @@
 Read, write and edit meta information in image, audio, video and document files.
 
 exifx is [ExifTool](https://exiftool.org/) by Phil Harvey, written again in Rust. It has the same tags, the same
-options and the same output, except that the group of its own tags, such as warnings, is called `exifx`. The files that it
+options and the same output, except that the group of its own tags, such as warnings, is called `ExifX`. The files that it
 writes are the same byte by byte. It is a single program, and all of it is Rust, including the formulas that convert
 values. It corresponds to ExifTool 13.71.
 
@@ -92,7 +92,7 @@ There are [example programs](https://github.com/kirklin/exifx/tree/main/crates/e
 
 ## How it is tested
 
-ExifTool and exifx were run with the same arguments, and the results compared byte by byte, with the group `exifx`
+ExifTool and exifx were run with the same arguments, and the results compared byte by byte, with the group `ExifX`
 called `ExifTool` as there:
 
 | | Compared | The same |
