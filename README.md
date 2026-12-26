@@ -49,8 +49,16 @@ geotagging, structured information and so on are valid for exifx, too.
 
 ## WebAssembly
 
-exifx also runs as WebAssembly, for example in the browser. It needs the functions of WASI preview 1, for files,
-arguments and so on:
+exifx also runs as WebAssembly, for example in the browser. The archive `wasm32-wasip1` on the
+[releases page](https://github.com/kirklin/exifx/releases) has the program `exifx.wasm`, and a script that runs it with
+Node.js:
+
+```sh
+node exifx.mjs photo.jpg
+```
+
+Other programs that run it have to give it the functions of WASI preview 1, for files, arguments and so on. This builds
+it from the source:
 
 ```sh
 rustup target add wasm32-wasip1
