@@ -173,7 +173,7 @@ impl Printer<'_> {
         out.extend(b"\n  xmlns:et='http://ns.exiftool.org/1.0/'");
         out.extend(cat![" et:toolkit='Image::ExifTool ", crate::EXIFTOOL_VERSION, "'"]);
         for (g1, g0) in &groups {
-            let is_internal = g0 == g1 && [&b"ExifTool"[..], b"exifx", b"File", b"Composite", b"Unknown"].contains(&&g0[..]);
+            let is_internal = g0 == g1 && [&b"ExifTool"[..], b"ExifX", b"File", b"Composite", b"Unknown"].contains(&&g0[..]);
             let uri = if is_internal { g0.to_vec() } else { cat![g0, "/", g1] };
             out.extend(cat!["\n  xmlns:", g1, "='http://ns.exiftool.org/", uri, "/1.0/'"]);
         }

@@ -725,7 +725,7 @@ pub static WORDS: Language = &[
     ("ExifOffset", name("Exif IFDへのポインタ")),
     ("ExifToolVersion", name("ExifToolバージョン")),
     ("ExifVersion", name("Exifバージョン")),
-    ("ExifxVersion", name("exifxバージョン")),
+    ("ExifXVersion", name("ExifXバージョン")),
     ("ExpandFilm", name("拡張フイルム")),
     ("ExpandFilterLens", name("拡張レンズフィルター")),
     ("ExpandFlashLamp", name("拡張フラッシュランプ")),

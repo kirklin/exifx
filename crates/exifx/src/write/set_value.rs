@@ -184,7 +184,9 @@ impl Wanted {
             match family {
                 Some(3..) => return None,
                 Some(2) => want.has_family2 = true,
-                None if tables::writer::FAMILY2GROUPS.has(&lc) || lc == own_group() => want.has_family2 = true,
+                None if tables::writer::FAMILY2GROUPS.has(&lc) || lc == known_group(b"ExifTool") => {
+                    want.has_family2 = true
+                }
                 _ => {}
             }
             // save group/family unless '*' or 'all'

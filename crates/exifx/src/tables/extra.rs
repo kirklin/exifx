@@ -105,8 +105,8 @@ pub static EXTRA: TableDef = TableDef {
             PrintText(&[("II", "Little-endian (Intel, II)"), ("MM", "Big-endian (Motorola, MM)")]),
         ]),
         // (ExifTool doesn't have this tag. The name of the group is changed when the tag is used)
-        key("ExifxVersion", "", &[
-            Description("exifx Version Number"),
+        key("ExifXVersion", "", &[
+            Description("ExifX Version Number"),
             Group0("ExifTool"),
             Group1("ExifTool"),
             Group2("ExifTool"),

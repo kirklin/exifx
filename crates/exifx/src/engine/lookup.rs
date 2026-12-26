@@ -250,7 +250,7 @@ pub fn tag_exists(tag: impl AsRef<[u8]>) -> bool {
     if tag.eq_ignore_ascii_case(b"Validate") {
         return true;
     }
-    if tag.eq_ignore_ascii_case(b"ExifxVersion") {
+    if tag.eq_ignore_ascii_case(b"ExifXVersion") {
         return !is_like_exiftool();
     }
     let has_tag = |table: &'static TableDef| {

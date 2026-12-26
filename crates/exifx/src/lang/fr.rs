@@ -1740,7 +1740,7 @@ pub static WORDS: Language = &[
     ("ExifToolVersion", name("Version ExifTool")),
     ("ExifUnicodeByteOrder", name("Ordre des octets Unicode Exif")),
     ("ExifVersion", name("Version Exif")),
-    ("ExifxVersion", name("Version exifx")),
+    ("ExifXVersion", name("Version ExifX")),
     ("ExitPupilPosition", name("Position de la pupille de sortie")),
     ("ExpandFilm", name("Extension film")),
     ("ExpandFilterLens", name("Objectif à filtre extensible")),

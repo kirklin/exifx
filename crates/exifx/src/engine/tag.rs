@@ -201,12 +201,13 @@ pub type GroupsRef = Rc<Groups>;
 /// Name of the groups of what comes from this program and not from the file: versions, warnings, places and so on. The
 /// tables have the name that these groups have in ExifTool, which is "ExifTool".
 pub fn own_group() -> &'static str {
-    if is_like_exiftool() { "ExifTool" } else { "exifx" }
+    if is_like_exiftool() { "ExifTool" } else { "ExifX" }
 }
 
-/// The name of a group that the user has given. "ExifTool" is another name for [`own_group`].
+/// The name of a group that the user has given, to compare it with the groups of tags. "ExifTool" is another name for
+/// [`own_group`], which is in lower case here.
 pub fn known_group(name: &[u8]) -> &[u8] {
-    if name.eq_ignore_ascii_case(b"ExifTool") && !is_like_exiftool() { own_group().as_bytes() } else { name }
+    if name.eq_ignore_ascii_case(b"ExifTool") && !is_like_exiftool() { b"exifx" } else { name }
 }
 
 impl Groups {

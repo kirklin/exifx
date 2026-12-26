@@ -984,7 +984,7 @@ pub static WORDS: Language = &[
     ("ExifToolVersion", name("Numero versione ExifTool")),
     ("ExifUnicodeByteOrder", name("Ordine unicode dei byte Exif")),
     ("ExifVersion", name("Versione Exif")),
-    ("ExifxVersion", name("Numero versione exifx")),
+    ("ExifXVersion", name("Numero versione ExifX")),
     ("ExitPupilPosition", name("Posizione pupilla d'uscita")),
     ("ExpirationDate", name("Data scadenza")),
     ("ExpirationTime", name("Ora scadenza")),

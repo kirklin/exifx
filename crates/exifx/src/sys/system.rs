@@ -23,7 +23,7 @@ pub fn process_id() -> u32 {
 }
 
 /// With the environment variable `EXIFX_LIKE_EXIFTOOL=1`, the tag with the version of exifx doesn't exist and the group
-/// "exifx" is called "ExifTool", so the output is exactly that of ExifTool. The tests need this to compare them.
+/// "ExifX" is called "ExifTool", so the output is exactly that of ExifTool. The tests need this to compare them.
 pub fn is_like_exiftool() -> bool {
     static IS_LIKE: OnceLock<bool> = OnceLock::new();
     *IS_LIKE.get_or_init(|| std::env::var_os("EXIFX_LIKE_EXIFTOOL").is_some_and(|v| v == "1"))

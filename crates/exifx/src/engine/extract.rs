@@ -419,7 +419,7 @@ impl ExifTool {
         // return our version number
         self.found_tag("ExifToolVersion", EXIFTOOL_VERSION);
         if !is_like_exiftool() {
-            self.found_tag("ExifxVersion", VERSION);
+            self.found_tag("ExifXVersion", VERSION);
         }
         if want(self, "now") {
             let now = self.time_now(true);

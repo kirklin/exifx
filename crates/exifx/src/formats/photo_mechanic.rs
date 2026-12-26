@@ -103,8 +103,8 @@ mod tests {
     #[test]
     fn errors() {
         for (data, warning) in [
-            (&b"\0\0\0\x08cbipcbbl"[..], Some("exifx:Warning=Bad PhotoMechanic trailer")),
-            (b"\xff\0\0\x01cbipcbbl", Some("exifx:Warning=Bad PhotoMechanic trailer")),
+            (&b"\0\0\0\x08cbipcbbl"[..], Some("ExifX:Warning=Bad PhotoMechanic trailer")),
+            (b"\xff\0\0\x01cbipcbbl", Some("ExifX:Warning=Bad PhotoMechanic trailer")),
             (b"\0\0\0\x01cbipcbbm", None),
             (b"cbipcbbl", None),
         ] {

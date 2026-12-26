@@ -679,7 +679,7 @@ fn load_table(def: &'static TableDef) -> Option<Table> {
     }
     let t = Table::leak(new_table(def));
     if name == "Extra" && is_like_exiftool() {
-        t.remove("ExifxVersion");
+        t.remove("ExifXVersion");
     }
     if t.group(0) == "XMP" || t.namespace().is_some() {
         // initialize some XMP table defaults

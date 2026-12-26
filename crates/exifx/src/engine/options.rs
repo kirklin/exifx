@@ -5,7 +5,7 @@ use super::{globals, ExifTool};
 use super::modules::require;
 use super::out::OutFile;
 use super::table::{add_tag_to_table, get_tag_table};
-use super::tag::{own_group, TagInfo};
+use super::tag::TagInfo;
 use crate::{lang, strcat};
 use crate::sys::system::is_windows;
 use crate::value::{HashRef, Hv, LookUp, Str, Value};
@@ -884,7 +884,7 @@ impl ExifTool {
     pub fn is_ignored_group(&self, lc_group: &[u8]) -> bool {
         let is_listed = |group: &[u8]| lookup(&self.options.ignore_groups, group);
         // ("ExifTool" is another name for our own group. There may be a family number before it)
-        let family = lc_group.strip_suffix(own_group().as_bytes());
+        let family = lc_group.strip_suffix(b"exifx");
         is_listed(lc_group) || family.is_some_and(|n| is_listed(&[n, b"exiftool"].concat()))
     }
 

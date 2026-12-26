@@ -639,7 +639,7 @@ mod tests {
         require("Validate");
         let t = table("Extra").info("Validate").unwrap();
         assert_eq!(t.name(), "Validate");
-        assert_eq!(t.groups().unwrap().name(0), "exifx");
+        assert_eq!(t.groups().unwrap().name(0), "ExifX");
         assert_eq!(t.hidden(), Some(0));
         assert!(t.print_conv().is_some_and(|conv| conv.is_lookup()));
         for (numbers, text) in [
