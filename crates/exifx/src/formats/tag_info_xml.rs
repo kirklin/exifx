@@ -8,7 +8,7 @@ use crate::engine::out::OutFile;
 use crate::engine::table::{make_description, Table};
 use crate::engine::tag::{known_group, TagRef};
 use crate::formats::xmp::{add_flattened_tags, escape_xml, full_escape_xml};
-use crate::lang::{LANGUAGES, Language, Translation};
+use crate::lang::{self, LANGUAGES, Language, Translation};
 use crate::regex::Regex;
 use crate::tables::def::{Conv, TextNames};
 use crate::value::{LookUp, Str, Value};
@@ -104,15 +104,15 @@ impl Languages {
 /// Load the translations of one language, or of all of them.
 fn load_languages(lang: Option<&Str>) -> Languages {
     crate::engine::modules::require("TagInfoXML");
-    let others = || LANGUAGES.iter().filter(|l| l.0 != tables::general::DEFAULT_LANG);
+    let others = || LANGUAGES.iter().map(|l| l.0).filter(|code| *code != tables::general::DEFAULT_LANG);
     let mut found: Vec<(&'static str, Language)> = Vec::new();
     match lang.filter(|l| l.truthy()) {
         Some(lang) if *lang == tables::general::DEFAULT_LANG => {}
-        Some(lang) => match others().find(|l| *lang == l.0) {
-            Some(l) => found.push((l.0, l.2)),
+        Some(lang) => match others().find(|code| *lang == *code) {
+            Some(code) => found.extend(lang::find(code).map(|words| (code, words))),
             None => warn([b"Can't load Lang::", &lang[..], b"\n"].concat()),
         },
-        None => found.extend(others().map(|l| (l.0, l.2))),
+        None => found.extend(others().filter_map(|code| Some((code, lang::find(code)?)))),
     }
     let mut langs = Languages::default();
     for (i, (code, words)) in found.into_iter().enumerate() {

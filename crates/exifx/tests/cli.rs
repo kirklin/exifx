@@ -107,6 +107,23 @@ fn own_version_and_group() {
 }
 
 #[test]
+fn chinese_names() {
+    let image = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/images/Canon.jpg");
+    let names = |cmd: &mut Command| {
+        let out = text(&cmd.output().unwrap().stdout);
+        out.lines().map(|l| l.split(" : ").next().unwrap().trim_end().to_owned()).collect::<Vec<_>>()
+    };
+    let args = ["-lang", "zh-cn", "-Make", "-DateTimeOriginal", "-XResolution", "-WB_RGGBLevelsAuto", "-MeteringMode", image];
+    let expected = ["厂商", "拍摄时间", "水平分辨率", "白平衡 RGGB 系数（自动）", "测光模式"];
+    assert_eq!(names(&mut exifx(&args)), expected);
+    // the names of values are still translated
+    assert_eq!(text(&run(&["-lang", "zh-cn", "-s3", "-EXIF:Flash", image]).stdout), "无闪光功能\n");
+    // only the names of ExifTool
+    let expected = ["厂商", "原始数据产生的日期和时间", "X Resolution", "WB RGGB Levels Auto", "测量方式"];
+    assert_eq!(names(exifx(&args).env("EXIFX_LIKE_EXIFTOOL", "1")), expected);
+}
+
+#[test]
 fn session_through_a_pipe() {
     let dir = Dir::new("session");
     let file = dir.file("a.txt", "one line\n");
