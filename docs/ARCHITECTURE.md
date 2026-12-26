@@ -21,7 +21,7 @@ exifx does everything that ExifTool does, in the same order and with the same re
 | `crates/exifx/src/unicode` | properties and names of characters |
 | `crates/exifx/src/codec` | compressed data: zlib, bzip2, LZMA, Brotli |
 | `crates/exifx/src/lang` | names and values in other languages |
-| `crates/exifx/src/sys` | what is different between operating systems |
+| `crates/exifx/src/sys` | what is different between operating systems. `wasi.rs` is for WebAssembly |
 | `crates/exifx/src/build_geolocation` | the program that makes [databases of cities](GEOLOCATION.md) |
 | `tests` | test images, and the recorded results of ExifTool |
 

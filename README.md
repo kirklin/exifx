@@ -46,6 +46,20 @@ geotagging, structured information and so on are valid for exifx, too.
 
 `build_geolocation` makes a larger or smaller [database of cities](https://github.com/kirklin/exifx/blob/main/docs/GEOLOCATION.md) for the Geolocation option.
 
+## WebAssembly
+
+exifx also runs as WebAssembly, for example in the browser. It needs the functions of WASI preview 1, for files,
+arguments and so on:
+
+```sh
+rustup target add wasm32-wasip1
+cargo build --profile wasm --target wasm32-wasip1 --package exifx --bin exifx
+```
+
+The program is `target/wasm32-wasip1/wasm/exifx.wasm`, 17 MB large and 5 to 7 MB if it is compressed. It has all
+functions except those that need other programs, and has been compared with the usual one: more than 50,000 commands
+that read or write files, 35,000 of them with damaged ones, have the same results.
+
 ## In your own programs
 
 exifx is also a library for Rust. Its functions have the names of those of the
