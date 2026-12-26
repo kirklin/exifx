@@ -118,8 +118,8 @@ fn file_of(stream: &impl std::os::windows::io::AsHandle) -> io::Result<File> {
     stream.as_handle().try_clone_to_owned().map(File::from)
 }
 
-/// A standard input or output. (WASI can't make another handle for the same file, so this is the only one, which is closed
-/// when it is dropped.)
+/// A standard input or output. (WASI can't make another handle for the same file, so this is the only one. It isn't
+/// closed when it is dropped, see `closing` in `wasi.rs`.)
 #[cfg(target_os = "wasi")]
 fn file_of(stream: &impl std::os::fd::AsRawFd) -> io::Result<File> {
     // SAFETY: the standard streams are open

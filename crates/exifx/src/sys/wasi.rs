@@ -27,6 +27,23 @@ pub mod errors {
     }
 }
 
+/// Closing files, instead of the function of the C library.
+mod closing {
+    #[link(wasm_import_module = "wasi_snapshot_preview1")]
+    unsafe extern "C" {
+        fn fd_close(fd: i32) -> i32;
+    }
+
+    /// The standard streams stay open. WASI can't make another handle for the same file, so each [`std::fs::File`] for
+    /// one of them has the only one. If it was closed, the next file would get its number, and what is printed would be
+    /// written to that file.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn close(fd: i32) -> i32 {
+        // SAFETY: this only closes a file, as the function of the C library does
+        if (0..=2).contains(&fd) || unsafe { fd_close(fd) } == 0 { 0 } else { -1 }
+    }
+}
+
 pub mod stat {
     use super::super::stat::{Rights, Stat, DIRECTORY, KIND};
     use std::ffi::CString;
