@@ -147,6 +147,13 @@ fn without_provenance(d: &[u8]) -> Vec<u8> {
     d.split_inclusive(|b| *b == b'\n').filter(|line| !line.starts_with(b"X Attr Provenance ")).collect::<Vec<_>>().concat()
 }
 
+/// Remove the times when copies of files were made and read from a comparison of two files (`-diff`): they are only shown
+/// if they are different, which depends on the speed of the computer.
+fn without_access_times(d: &[u8]) -> Vec<u8> {
+    let times = exifx::rx!(r"^< .*File (?:Access|Inode Change) Date/Time +: .*\n> .*\n"; "m");
+    times.replace_all(d, |_| "".into()).map_or_else(|| d.to_vec(), |s| s.to_vec())
+}
+
 fn checksum(d: &[u8]) -> String {
     let mut text = String::new();
     for b in &Md5::digest(d)[..6] {
@@ -391,7 +398,7 @@ impl Test<'_> {
             self.fail("status", r.status.to_string().as_bytes());
         }
         for (what, result, expected) in [("output", &r.out, text(1)), ("errors", &r.err, text(2))] {
-            let result = without_provenance(&self.without_paths(result));
+            let result = without_access_times(&without_provenance(&self.without_paths(result)));
             if !is_expected(&result, &expected) {
                 self.fail(what, &result);
             }
