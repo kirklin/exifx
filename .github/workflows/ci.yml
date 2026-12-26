@@ -50,6 +50,11 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_LTO: "off"
         run: cargo test --release --no-fail-fast
+      - name: WebAssembly
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          rustup target add wasm32-wasip1
+          cargo clippy --package exifx --lib --bins --target wasm32-wasip1 -- --deny warnings
 
   minimum-version:
     name: Oldest supported version of Rust
