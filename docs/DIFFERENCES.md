@@ -16,6 +16,13 @@ version of exifx.
   changed. Without group names, only `ExifXVersion` is new.
 - With the environment variable `EXIFX_LIKE_EXIFTOOL=1`, the group is called `ExifTool`, and `ExifXVersion` doesn't exist.
 
+## Names in Chinese
+
+ExifTool has Chinese names for about 230 tags. With `-lang zh_cn`, exifx has them for about 2,070, which are nearly all
+tags of usual photos, and replaces some that are wrong or unclear: `LensType` is "镜头类型" and not "未设置", `Copyright`
+is "版权" and not "专利拥有者". This also changes `-listx`. Tags in the output of `-s`, `-j` and `-X`, and the names of
+values, are the same. With `EXIFX_LIKE_EXIFTOOL=1`, only the names of ExifTool are used.
+
 ## What needs Perl
 
 - **Configuration files.** `.ExifTool_config` and the files of `-config` are programs in Perl. They aren't loaded, so
